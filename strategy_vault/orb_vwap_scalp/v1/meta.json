@@ -1,0 +1,10 @@
+{
+  "strategy_id": "orb_vwap_scalp",
+  "version": "v1",
+  "horizon": "INTRADAY",
+  "status": "RESEARCH",
+  "notes": "initial seed from class defaults (Phase 2)",
+  "parent_version": null,
+  "code_hash": "9791f5415667",
+  "created_at": "2026-11-05T08:41:14+00:00"
+}

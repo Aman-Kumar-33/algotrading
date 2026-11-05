@@ -1,0 +1,10 @@
+{
+  "strategy_id": "news_catalyst_momentum",
+  "version": "v1",
+  "horizon": "INTRADAY",
+  "status": "RESEARCH",
+  "notes": "initial seed from class defaults (Phase 2)",
+  "parent_version": null,
+  "code_hash": "e5fe7ce079bc",
+  "created_at": "2026-09-27T15:13:18+00:00"
+}
