@@ -103,11 +103,56 @@ def _simulate(feat: pd.DataFrame, i: int, sig: Signal, qty: int, fill_price: flo
                       qty * abs(fill_price - sig.stop_loss))
 
 
+# Same gate and thresholds as backend/execution/strategy_runner.py's nifty50 BUY quality gate.
+NIFTY50_TREND_TOP_PCT = 0.50       # raised from 0.35: more power to the trend-strength side of the gate
+NIFTY50_LOSER_DROP_PCT = 0.05      # raised from 0.03: fewer names qualify as a contrarian "loser" bypass
+NIFTY50_RS_LOOKBACK_DAYS = 126
+
+
+def _build_nifty50_gate(feature_by_symbol_tf: dict[tuple[str, str], pd.DataFrame],
+                        nifty50_symbols: set[str]) -> dict[date_type, tuple[set[str], set[str]]]:
+    """Per calendar day, which nifty50 names are trend-aligned+top relative-strength or a sharp prior-day
+    loser - computed only from daily bars closed ON OR BEFORE that day, so a later lookup for day D+1
+    never sees data from day D+1 itself (no lookahead)."""
+    series = {}
+    for sym in nifty50_symbols:
+        daily = feature_by_symbol_tf.get((sym, "1d"))
+        if daily is not None and not daily.empty:
+            series[sym] = daily[["ts", "close"]].reset_index(drop=True)
+    all_days = sorted({pd.Timestamp(ts).date() for df in series.values() for ts in df["ts"]})
+    ptr = dict.fromkeys(series, 0)
+    gate: dict[date_type, tuple[set[str], set[str]]] = {}
+    for day in all_days:
+        scored: list[tuple[str, float]] = []
+        losers: set[str] = set()
+        for sym, df in series.items():
+            n, p = len(df), ptr[sym]
+            while p < n and pd.Timestamp(df["ts"].iloc[p]).date() <= day:
+                p += 1
+            ptr[sym] = p
+            if p < 200:
+                continue
+            closes = df["close"].iloc[:p]
+            latest = float(closes.iloc[-1])
+            sma50, sma100, sma200 = (closes.tail(k).mean() for k in (50, 100, 200))
+            trend_aligned = latest > sma50 > sma100 > sma200
+            lookback = min(NIFTY50_RS_LOOKBACK_DAYS, len(closes) - 1)
+            rel_return = latest / float(closes.iloc[-1 - lookback]) - 1 if lookback > 0 else 0.0
+            scored.append((sym, rel_return if trend_aligned else float("-inf")))
+            if float(closes.iloc[-1]) / float(closes.iloc[-2]) - 1 <= -NIFTY50_LOSER_DROP_PCT:
+                losers.add(sym)
+        scored.sort(key=lambda sr: sr[1], reverse=True)
+        top_n = max(1, round(len(nifty50_symbols) * NIFTY50_TREND_TOP_PCT))
+        gate[day] = ({s for s, sc in scored[:top_n] if sc != float("-inf")}, losers)
+    return gate
+
+
 def run_full_system_backtest(feature_by_symbol_tf: dict[tuple[str, str], pd.DataFrame],
                              strategies_by_timeframe: dict[str, list[Strategy]],
                              risk_manager: RiskManager, allocator: Allocator, tracker: PerformanceTracker,
                              square_off_time: time | None = time(15, 15), max_holding_days: int = 90,
-                             entry_fill_mode: str = "next_open", carry_days: int = 0) -> FullSystemResult:
+                             entry_fill_mode: str = "next_open", carry_days: int = 0,
+                             nifty50_symbols: set[str] | None = None) -> FullSystemResult:
     """Quantity always comes from `risk_manager.evaluate(...)` (risk-% sizing x ensemble weight, capped by
     notional/exposure/volume, rejected if fees would eat the edge) - never a fixed capital-per-trade."""
     result = FullSystemResult()
@@ -137,6 +182,15 @@ def run_full_system_backtest(feature_by_symbol_tf: dict[tuple[str, str], pd.Data
     current_day: date_type | None = None
     gi = 0
 
+    nifty50_symbols = nifty50_symbols or set()
+    nifty50_gate = _build_nifty50_gate(feature_by_symbol_tf, nifty50_symbols) if nifty50_symbols else {}
+    nifty50_gate_days = sorted(nifty50_gate)
+    if not nifty50_gate_days:
+        nifty50_symbols = set()   # no daily data wired in for this run - don't silently block every BUY
+    nifty50_gate_ptr = 0
+    nifty50_trending: set[str] = set()
+    nifty50_losers: set[str] = set()
+
     while gi < len(sorted_keys) or events:
         next_entry_ts = sorted_keys[gi][1] if gi < len(sorted_keys) else None
         next_exit_ts = events[0][0] if events else None
@@ -147,6 +201,9 @@ def run_full_system_backtest(feature_by_symbol_tf: dict[tuple[str, str], pd.Data
         if day != current_day:
             risk_manager.state.reset_for_new_day(day)
             current_day = day
+            while nifty50_gate_ptr < len(nifty50_gate_days) and nifty50_gate_days[nifty50_gate_ptr] < day:
+                nifty50_trending, nifty50_losers = nifty50_gate[nifty50_gate_days[nifty50_gate_ptr]]
+                nifty50_gate_ptr += 1
 
         if take_exit:
             _, _, kind, payload = heapq.heappop(events)
@@ -183,6 +240,10 @@ def run_full_system_backtest(feature_by_symbol_tf: dict[tuple[str, str], pd.Data
             result.allocator_merges += 1
 
         sig = chosen.signal
+        if (sig.side == Side.BUY and symbol in nifty50_symbols
+                and symbol not in nifty50_trending and symbol not in nifty50_losers):
+            result.rejections["nifty50_not_trending"] += 1
+            continue
         feat = feature_by_symbol_tf.get((symbol, sig.timeframe))
         if feat is None:
             continue

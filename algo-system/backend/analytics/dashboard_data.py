@@ -109,9 +109,16 @@ def symbol_candles(settings: Settings, conn: sqlite3.Connection, symbol: str, ti
                             (symbol, timeframe, last_ts)).fetchall()
     live = pd.DataFrame([dict(r) for r in live_rows], columns=["ts", "open", "high", "low", "close", "volume"])
     out = pd.concat([hist, live], ignore_index=True) if not live.empty else hist
-    out = out.tail(limit).reset_index(drop=True)
     if out.empty:
         return out
+    parsed = pd.to_datetime(out["ts"], format="mixed", utc=True).dt.tz_convert("Asia/Kolkata")
+    if timeframe == "1d":
+        # a daily bar still being built live can get stored with the session-open time (09:15) instead
+        # of midnight - normalize so it doesn't land out of order among the historical midnight-ts rows
+        # (lightweight-charts requires strictly ascending time, a single out-of-order bar breaks the chart)
+        parsed = parsed.dt.normalize()
+    out = out.assign(_t=parsed).sort_values("_t").drop_duplicates("_t", keep="last") \
+        .tail(limit).drop(columns="_t").reset_index(drop=True)
     out["ts"] = out["ts"].astype(str)
     for col in ("open", "high", "low", "close"):
         out[col] = out[col].astype(float)

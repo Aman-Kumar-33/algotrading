@@ -123,6 +123,53 @@ def test_buy_signal_skipped_when_broad_market_breadth_is_down():
     assert allocator.calls == [] and order.opened == []   # the BUY signal never reached the allocator
 
 
+def _flat_daily_df(n=300, last_close=None):
+    ts = pd.date_range("2025-01-01", periods=n, freq="D")
+    closes = [100.0] * n
+    if last_close is not None:
+        closes[-1] = last_close
+    return pd.DataFrame({"ts": ts, "close": closes})
+
+
+def test_nifty50_buy_blocked_when_not_trending_and_not_a_recent_loser():
+    bus = EventBus()
+    allocator, risk, order, shadow = _FakeAllocator(), _FakeRiskManager(True), _FakeOrderManager(), _FakeShadowBook()
+    runner = StrategyRunner(bus, strategies_by_timeframe={"5m": [_FakeStrategy()]},
+                            allowed_strategy_ids={"fake_strat"},
+                            history_by_symbol_tf={("RELIANCE", "5m"): _history_df(),
+                                                  ("RELIANCE", "1d"): _flat_daily_df()},
+                            allocator=allocator, risk_manager=risk, order_manager=order, shadow_book=shadow,
+                            history_bars=100, nifty50_symbols={"RELIANCE"})
+    asyncio.run(bus.publish("candle.closed", _candle()))
+    assert allocator.calls == [] and order.opened == []
+
+
+def test_nifty50_buy_allowed_for_a_sharp_prior_day_loser_even_when_not_trending():
+    bus = EventBus()
+    allocator, risk, order, shadow = _FakeAllocator(), _FakeRiskManager(True), _FakeOrderManager(), _FakeShadowBook()
+    runner = StrategyRunner(bus, strategies_by_timeframe={"5m": [_FakeStrategy()]},
+                            allowed_strategy_ids={"fake_strat"},
+                            history_by_symbol_tf={("RELIANCE", "5m"): _history_df(),
+                                                  ("RELIANCE", "1d"): _flat_daily_df(last_close=94.0)},
+                            allocator=allocator, risk_manager=risk, order_manager=order, shadow_book=shadow,
+                            history_bars=100, nifty50_symbols={"RELIANCE"})
+    asyncio.run(bus.publish("candle.closed", _candle()))
+    assert len(allocator.calls) == 1 and len(order.opened) == 1
+
+
+def test_nifty50_gate_does_not_affect_symbols_outside_nifty50():
+    bus = EventBus()
+    allocator, risk, order, shadow = _FakeAllocator(), _FakeRiskManager(True), _FakeOrderManager(), _FakeShadowBook()
+    runner = StrategyRunner(bus, strategies_by_timeframe={"5m": [_FakeStrategy()]},
+                            allowed_strategy_ids={"fake_strat"},
+                            history_by_symbol_tf={("RELIANCE", "5m"): _history_df(),
+                                                  ("RELIANCE", "1d"): _flat_daily_df()},
+                            allocator=allocator, risk_manager=risk, order_manager=order, shadow_book=shadow,
+                            history_bars=100, nifty50_symbols={"SOME_OTHER_SYMBOL"})
+    asyncio.run(bus.publish("candle.closed", _candle()))
+    assert len(allocator.calls) == 1 and len(order.opened) == 1
+
+
 def test_rejected_by_risk_manager_never_reaches_order_manager():
     bus, runner, allocator, risk, order, shadow = _runner(approve=False)
     asyncio.run(bus.publish("candle.closed", _candle()))

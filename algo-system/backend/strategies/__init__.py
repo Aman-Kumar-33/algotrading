@@ -11,6 +11,7 @@ from backend.strategies.intraday.ema_crossover import EmaCrossover
 from backend.strategies.intraday.gap_fill_and_go import GapFillAndGo
 from backend.strategies.intraday.mean_reversion_pullback import MeanReversionPullback
 from backend.strategies.intraday.lead_lag import LeadLag
+from backend.strategies.intraday.macd_mfi_cross import MacdMfiCross
 from backend.strategies.intraday.news_catalyst_momentum import NewsCatalystMomentum
 from backend.strategies.intraday.opening_range_breakout import OpeningRangeBreakout
 from backend.strategies.intraday.orb_vwap_scalp import OrbVwapScalp
@@ -31,6 +32,7 @@ INTRADAY_STRATEGIES: list[type[Strategy]] = [
     OpeningRangeBreakout, VwapReversion, VwapTrendPullback, SupertrendAdxTrend, PriceActionStructure,
     CandlestickAtLevel, ChartPatternBreakout, RsiDivergence, VolumeSpikeMomentum, PairsSpreadReversion,
     LeadLag, GapFillAndGo, NewsCatalystMomentum, OrbVwapScalp, EmaCrossover, MeanReversionPullback,
+    MacdMfiCross,
 ]
 
 LONGTERM_STRATEGIES: list[type[Strategy]] = [

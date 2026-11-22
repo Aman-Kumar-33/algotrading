@@ -27,4 +27,5 @@ holidays:
     - {date: "2026-12-25", description: "Christmas"}
 # Special sessions on otherwise-closed days (e.g. Muhurat trading). Times in IST. Add manually when NSE announces them.
 # Example: - {date: "2026-11-08", open: "18:00", close: "19:00", description: "Muhurat trading"}
-special_sessions: []
+special_sessions:
+  - {date: "2026-11-08", open: "14:20", close: "15:40", description: "Muhurat trading"}

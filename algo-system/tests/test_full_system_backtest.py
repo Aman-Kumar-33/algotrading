@@ -64,6 +64,50 @@ def _engine(risk_limits, tracker=None):
     return risk_manager, allocator, tracker
 
 
+def _long_flat_daily_df(n_days=210, last_close=None):
+    ts = pd.to_datetime(pd.date_range("2026-01-01", periods=n_days, freq="D"))
+    closes = [FLAT_CLOSE] * n_days
+    if last_close is not None:
+        closes[-1] = last_close
+    return pd.DataFrame({"ts": ts, "open": closes, "high": closes, "low": closes, "close": closes,
+                        "volume": 1_000_000})
+
+
+def _nifty50_gate_setup(last_daily_close=None):
+    daily = _long_flat_daily_df(last_close=last_daily_close)
+    signal_day = daily["ts"].iloc[-1] + pd.Timedelta(days=5, hours=10)   # well after the daily history ends
+    bars = [signal_day, signal_day + pd.Timedelta(minutes=5)]   # a 2nd bar so entry_fill/scan_exit have somewhere to look
+    intraday = pd.DataFrame({"ts": bars, "open": [FLAT_CLOSE] * 2, "high": [FLAT_CLOSE] * 2,
+                            "low": [FLAT_CLOSE] * 2, "close": [FLAT_CLOSE] * 2, "volume": [1_000_000] * 2})
+    feature_by_symbol_tf = {("RELIANCE", "1d"): daily, ("RELIANCE", "5m"): intraday}
+    strategy = _OneShotStrategy("s", "RELIANCE", signal_day, entry=100.0, stop_loss=1.0,
+                                horizon=Horizon.INTRADAY)
+    risk_manager, allocator, tracker = _engine(
+        RiskLimits(capital=1_000_000.0, intraday_capital_pct=1.0, max_concurrent_positions=10))
+    return feature_by_symbol_tf, strategy, risk_manager, allocator, tracker
+
+
+def test_nifty50_buy_blocked_when_not_trending_and_not_a_recent_loser():
+    feature_by_symbol_tf, strategy, risk_manager, allocator, tracker = _nifty50_gate_setup()
+    result = run_full_system_backtest(feature_by_symbol_tf, {"5m": [strategy]}, risk_manager, allocator,
+                                      tracker, entry_fill_mode="signal", nifty50_symbols={"RELIANCE"})
+    assert result.trades == [] and result.rejections["nifty50_not_trending"] == 1
+
+
+def test_nifty50_buy_allowed_for_a_sharp_prior_day_loser_even_when_not_trending():
+    feature_by_symbol_tf, strategy, risk_manager, allocator, tracker = _nifty50_gate_setup(last_daily_close=94.0)
+    result = run_full_system_backtest(feature_by_symbol_tf, {"5m": [strategy]}, risk_manager, allocator,
+                                      tracker, entry_fill_mode="signal", nifty50_symbols={"RELIANCE"})
+    assert len(result.trades) == 1 and result.rejections.get("nifty50_not_trending", 0) == 0
+
+
+def test_nifty50_gate_does_not_affect_symbols_outside_nifty50():
+    feature_by_symbol_tf, strategy, risk_manager, allocator, tracker = _nifty50_gate_setup()
+    result = run_full_system_backtest(feature_by_symbol_tf, {"5m": [strategy]}, risk_manager, allocator,
+                                      tracker, entry_fill_mode="signal", nifty50_symbols={"SOME_OTHER_SYMBOL"})
+    assert len(result.trades) == 1 and result.rejections.get("nifty50_not_trending", 0) == 0
+
+
 def test_max_concurrent_positions_enforced_across_overlapping_symbols():
     dfs = {sym: _daily_df(n_days=10) for sym in ("A", "B", "C", "D")}
     feature_by_symbol_tf = {(sym, "1d"): df for sym, df in dfs.items()}

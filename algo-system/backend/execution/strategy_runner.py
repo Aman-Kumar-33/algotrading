@@ -41,6 +41,12 @@ SESSION_OPEN, SESSION_CLOSE = time(9, 15), time(15, 30)
 # open), not a separate NIFTY index feed, since that isn't wired into the live tick subscription.
 BREADTH_DOWN_THRESHOLD = 0.6
 MIN_SYMBOLS_FOR_BREADTH = 5
+# Nifty50-only BUY quality gate (2026-11-05 backtest): top-35% trend+relative-strength names improved
+# net -47,942 -> -13,427; a >=3% prior-day drop (a thin, promising sample - 18 trades, 67% win, +14,034)
+# also allows entry, bypassing the trend requirement, since that cohort is a deliberate contrarian bet.
+NIFTY50_TREND_TOP_PCT = 0.50       # raised from 0.35: more power to the trend-strength side of the gate
+NIFTY50_LOSER_DROP_PCT = 0.05      # raised from 0.03: fewer names qualify as a contrarian "loser" bypass
+NIFTY50_RS_LOOKBACK_DAYS = 126
 
 
 def _in_session(ts: datetime) -> bool:
@@ -55,7 +61,7 @@ class StrategyRunner:
     def __init__(self, bus: EventBus, strategies_by_timeframe: dict[str, list[Strategy]],
                 allowed_strategy_ids: set[str], history_by_symbol_tf: dict[tuple[str, str], pd.DataFrame],
                 allocator: Allocator, risk_manager: RiskManager, order_manager: OrderManager,
-                shadow_book: ShadowBook, history_bars: int = 3000):
+                shadow_book: ShadowBook, history_bars: int = 3000, nifty50_symbols: set[str] | None = None):
         self.bus = bus
         self.strategies_by_timeframe = strategies_by_timeframe
         self.allowed_strategy_ids = allowed_strategy_ids
@@ -65,9 +71,13 @@ class StrategyRunner:
         self.order_manager = order_manager
         self.shadow_book = shadow_book
         self.history_bars = history_bars
+        self.nifty50_symbols = nifty50_symbols or set()
         self._today_bars: dict[tuple[str, str], list[Candle]] = defaultdict(list)
         self._pending: dict[str, list] = {}          # symbol -> signals waiting for the next session
         self._pending_atr: dict[str, float | None] = {}
+        self._nifty50_cache_date: date | None = None
+        self._nifty50_trending: set[str] = set()
+        self._nifty50_losers: set[str] = set()
         bus.subscribe(events.CANDLE_CLOSED, self.on_candle_closed)
         bus.subscribe(events.TICK, self.on_tick)
         bus.subscribe(events.SESSION, self.on_session)
@@ -132,6 +142,38 @@ class StrategyRunner:
                 down += 1
         return (down / total) if total >= MIN_SYMBOLS_FOR_BREADTH else None
 
+    def _refresh_nifty50_gate(self, today: date) -> None:
+        """Once per trading day: which nifty50 names are (a) trend-aligned + top relative-strength, or
+        (b) fell sharply yesterday (a deliberate contrarian bet - see NIFTY50_LOSER_DROP_PCT's note)."""
+        if self._nifty50_cache_date == today or not self.nifty50_symbols:
+            return
+        self._nifty50_cache_date = today
+        scored: list[tuple[str, float]] = []
+        losers: set[str] = set()
+        for symbol in self.nifty50_symbols:
+            daily = self.history_by_symbol_tf.get((symbol, "1d"))
+            if daily is None or len(daily) < 200:
+                continue
+            closes = daily["close"]
+            latest = float(closes.iloc[-1])
+            sma50, sma100, sma200 = (closes.tail(n).mean() for n in (50, 100, 200))
+            trend_aligned = latest > sma50 > sma100 > sma200
+            lookback = min(NIFTY50_RS_LOOKBACK_DAYS, len(closes) - 1)
+            rel_return = latest / float(closes.iloc[-1 - lookback]) - 1 if lookback > 0 else 0.0
+            scored.append((symbol, rel_return if trend_aligned else float("-inf")))
+            if float(closes.iloc[-1]) / float(closes.iloc[-2]) - 1 <= -NIFTY50_LOSER_DROP_PCT:
+                losers.add(symbol)
+        scored.sort(key=lambda sr: sr[1], reverse=True)
+        top_n = max(1, round(len(self.nifty50_symbols) * NIFTY50_TREND_TOP_PCT))
+        self._nifty50_trending = {s for s, score in scored[:top_n] if score != float("-inf")}
+        self._nifty50_losers = losers
+
+    def _nifty50_buy_blocked(self, symbol: str, today: date) -> bool:
+        if symbol not in self.nifty50_symbols:
+            return False
+        self._refresh_nifty50_gate(today)
+        return symbol not in self._nifty50_trending and symbol not in self._nifty50_losers
+
     async def _act(self, symbol: str, signals: list, now: datetime, price: float, bar_volume: float | None,
                    atr: float | None) -> None:
         if self.order_manager.has_position(symbol):
@@ -146,6 +188,14 @@ class StrategyRunner:
             for s in skipped:
                 log.info("signal skipped - broad market down", extra={"data": {
                     "symbol": s.symbol, "strategy": s.strategy_id, "breadth_down": round(breadth, 2)}})
+            if not signals:
+                return
+        if any(s.side == Side.BUY for s in signals) and self._nifty50_buy_blocked(symbol, now.date()):
+            skipped = [s for s in signals if s.side == Side.BUY]
+            signals = [s for s in signals if s.side != Side.BUY]
+            for s in skipped:
+                log.info("signal skipped - nifty50 not trending or a recent loser", extra={
+                    "data": {"symbol": s.symbol, "strategy": s.strategy_id}})
             if not signals:
                 return
         for allocated in self.allocator.decide(signals):
@@ -171,4 +221,9 @@ class StrategyRunner:
             combined = pd.concat([history, today_df], ignore_index=True)
         else:
             combined = today_df
+        # history's ts is read from parquet (ns resolution); today's rows are built from plain python
+        # datetimes (us resolution) - pd.concat silently falls back to dtype=object on the mismatch,
+        # which breaks any later .dt accessor (e.g. session_vwap) with no obvious error at this line
+        if not combined.empty:
+            combined["ts"] = pd.to_datetime(combined["ts"], utc=True).dt.tz_convert("Asia/Kolkata")
         return combined.tail(self.history_bars).reset_index(drop=True)

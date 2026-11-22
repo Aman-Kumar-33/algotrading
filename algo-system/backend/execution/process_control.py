@@ -13,11 +13,15 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
 from backend.core.config import Settings
+
+_launch_lock = threading.Lock()   # the dashboard server is threaded - two near-simultaneous start
+                                   # requests could both see "not running" before either writes state
 
 
 def _state_path(settings: Settings, mode: str) -> Path:
@@ -49,16 +53,17 @@ def status(settings: Settings, mode: str) -> dict:
 def _launch(settings: Settings, mode: str, args: list[str]) -> dict:
     """The actual subprocess launch, with `args` fully formed by the caller - split out so tests can
     launch a harmless stand-in script instead of the real trading process."""
-    current = status(settings, mode)
-    if current.get("running"):
-        return current
-    kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {}
-    proc = subprocess.Popen(args, cwd=str(settings.paths.root), **kwargs)
-    info = {"running": True, "pid": proc.pid, "mode": mode, "started_at": datetime.now().isoformat()}
-    path = _state_path(settings, mode)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(info), encoding="utf-8")
-    return info
+    with _launch_lock:
+        current = status(settings, mode)
+        if current.get("running"):
+            return current
+        kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {}
+        proc = subprocess.Popen(args, cwd=str(settings.paths.root), **kwargs)
+        info = {"running": True, "pid": proc.pid, "mode": mode, "started_at": datetime.now().isoformat()}
+        path = _state_path(settings, mode)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(info), encoding="utf-8")
+        return info
 
 
 def _python_for_scripts(settings: Settings) -> str:

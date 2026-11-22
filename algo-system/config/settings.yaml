@@ -30,8 +30,9 @@ trading:
   long_term_capital_pct: 0.2
   risk_pct_per_trade: 0.005         # 0.5% of the bucket per trade to start (raise only after paper proves out)
   max_concurrent_positions: 15
-  daily_loss_limit_pct: 0.02        # kill switch for the day at -2% of capital
-  max_consecutive_losses: 4
+  daily_loss_limit_pct: 0.04        # kill switch for the day - loosened from 0.02 so paper strategies get
+                                     # a real chance to prove themselves instead of being cut off early
+  max_consecutive_losses: 8         # loosened from 4, same reason - paper money only
   max_entries_per_symbol_per_day: 2
   max_cost_to_risk_intraday: 0.10   # skip trades whose fees exceed 10% of their risk
   max_cost_to_risk_long_term: 0.25

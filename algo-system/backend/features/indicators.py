@@ -41,6 +41,18 @@ def macd(close: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9) -> p
     return pd.DataFrame({"macd": macd_line, "signal": signal_line, "hist": macd_line - signal_line})
 
 
+def mfi(high: pd.Series, low: pd.Series, close: pd.Series, volume: pd.Series, window: int = 14) -> pd.Series:
+    """Money Flow Index - volume-weighted RSI, 0-100."""
+    typical = (high + low + close) / 3
+    raw_flow = typical * volume
+    rising = typical.diff() > 0
+    pos_flow = raw_flow.where(rising, 0.0).rolling(window, min_periods=window).sum()
+    neg_flow = raw_flow.where(~rising, 0.0).rolling(window, min_periods=window).sum()
+    ratio = pos_flow / neg_flow.replace(0, np.nan)
+    out = 100 - 100 / (1 + ratio)
+    return out.where(neg_flow != 0, 100.0).mask(pos_flow.isna())
+
+
 def bollinger_bands(close: pd.Series, window: int = 20, num_std: float = 2.0) -> pd.DataFrame:
     mid = sma(close, window)
     std = close.rolling(window, min_periods=window).std(ddof=0)
@@ -219,6 +231,7 @@ def add_core_indicators(df: pd.DataFrame, *, intraday: bool = False) -> pd.DataF
     out["rsi_14"] = rsi(out["close"], 14)
     m = macd(out["close"])
     out["macd"], out["macd_signal"], out["macd_hist"] = m["macd"], m["signal"], m["hist"]
+    out["mfi_14"] = mfi(out["high"], out["low"], out["close"], out["volume"], 14)
     bb = bollinger_bands(out["close"])
     out["bb_mid"], out["bb_upper"], out["bb_lower"], out["bb_width"] = bb["mid"], bb["upper"], bb["lower"], bb["bandwidth"]
     out["atr_14"] = atr(out["high"], out["low"], out["close"], 14)

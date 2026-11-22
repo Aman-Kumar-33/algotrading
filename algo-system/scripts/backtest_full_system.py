@@ -153,8 +153,11 @@ def main() -> int:
     tracker = PerformanceTracker()
     allocator = Allocator(tracker=tracker)
 
+    from backend.data.universe import load_universe
+    nifty50_symbols = set(load_universe(settings, "nifty50"))
     result = run_full_system_backtest(feature_by_symbol_tf, strategies_by_timeframe, risk_manager,
-                                      allocator, tracker, entry_fill_mode=args.entry_fill, carry_days=args.carry_days)
+                                      allocator, tracker, entry_fill_mode=args.entry_fill, carry_days=args.carry_days,
+                                      nifty50_symbols=nifty50_symbols)
 
     overall = result.summary()
     per_strategy = result.per_strategy_summary()

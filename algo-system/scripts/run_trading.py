@@ -128,11 +128,12 @@ async def run(settings, log, args) -> int:
     risk.state.reset_for_new_day(now.date())
 
     # ------------------------------------------------------------ symbols, history
+    from backend.data.universe import load_universe
     if args.symbols:
         symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
     else:
-        from backend.data.universe import load_universe
         symbols = load_universe(settings, cfg.get("universe", "nifty50"))
+    nifty50_symbols = set(load_universe(settings, "nifty50"))
     history = {}
     for sym in symbols:
         h5, h1d = load_clean(settings, sym, tf, int(cfg.get("history_bars", 3000))), load_clean(settings, sym, "1d", 400)
@@ -191,7 +192,7 @@ async def run(settings, log, args) -> int:
                         max_carry_days=cfg.get("max_carry_days", 3))
     allocator = Allocator(tracker=tracker)
     runner = StrategyRunner(bus, strategies_by_tf, allowed, history, allocator, risk, order_manager, shadow,
-                            history_bars=int(cfg.get("history_bars", 3000)))
+                            history_bars=int(cfg.get("history_bars", 3000)), nifty50_symbols=nifty50_symbols)
     mds = MarketDataService(bus, calendar, conn, settings.section("candles").get("timeframes", ["1m", "5m", "15m", "1h", "1d"]),
                             settings.paths.live_data / "live", source=f"angel-{mode.value.lower()}")
     session_mgr = SessionManager(calendar, RealClock(), bus, int(settings.section("market").get("eod_freeze_delay_minutes", 5)))
