@@ -218,8 +218,14 @@ def strategy_description(s: Settings, sid: str) -> str:
     if cfg.get("signal_mode") == "mtf_confirmed":
         entry = cfg.get("mtf_entry_tfs") or []
         exit_ = cfg.get("mtf_exit_tfs") or []
-        a = (f"ENTRY is predicted: the MACD must be bullish on {', '.join(entry)} together with the {cfg.get('intraday_timeframe', '15m')} trend"
-             if entry else f"ENTRY is the plain native {cfg.get('intraday_timeframe', '15m')} MACD cross up")
+        if cfg.get("mtf_entry_mode") == "forming15_at_5m":
+            tol = float(cfg.get("macd_cross_tolerance", 0.0))
+            k = float(cfg.get("macd_cross_tolerance_atr", 0.0))
+            a = (f"ENTRY is early: the forming {cfg.get('intraday_timeframe', '15m')} candle is read at every 5m close and the stock is bought when its MACD is above the "
+                 f"signal line by more than max({tol:g}, {k:g} x ATR14) after being at/below it (no buy from the bar that closes at 15:00)")
+        else:
+            a = (f"ENTRY is predicted: the MACD must be bullish on {', '.join(entry)} together with the {cfg.get('intraday_timeframe', '15m')} trend"
+                 if entry else f"ENTRY is the plain native {cfg.get('intraday_timeframe', '15m')} MACD cross up")
         tf15 = cfg.get("intraday_timeframe", "15m")
         if cfg.get("mtf_exit_rule") == "all_bearish":
             when = ("judged as each of those bars closes, not waiting for the 15m bar" if cfg.get("mtf_exit_instant")
@@ -245,6 +251,9 @@ def strategy_config(s: Settings, sid: str) -> list[dict]:
     rows = [("System", system_name(s)), ("Strategy id", sid), ("Trading timeframe", cfg.get("intraday_timeframe", "15m")),
             ("Signal mode", cfg.get("signal_mode", "bar_close"))]
     if cfg.get("signal_mode") == "mtf_confirmed":
+        if cfg.get("mtf_entry_mode") == "forming15_at_5m":
+            rows.append(("Entry", f"early - forming 15m candle read at each 5m close, MACD above signal by more than max({float(cfg.get('macd_cross_tolerance', 0.0)):g}, "
+                                  f"{float(cfg.get('macd_cross_tolerance_atr', 0.0)):g} x ATR14)"))
         rows += [("Entry timeframes", ", ".join(cfg.get("mtf_entry_tfs") or []) or "native only (no prediction)"),
                  ("Exit timeframes", ", ".join(cfg.get("mtf_exit_tfs") or [])),
                  ("Exit rule", {"all_bearish": "ONLY when all exit timeframes are bearish (the 15m MACD never sells on its own)",

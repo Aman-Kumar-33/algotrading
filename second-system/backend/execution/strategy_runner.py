@@ -57,6 +57,13 @@ yet today never counts as bearish. The native 15m exit and the entry are untouch
 "all_bearish" is the same forced exit WITHOUT the native half: the 15m MACD turning below its signal line never sells; a long is only
 sold when every exit timeframe is bearish (checked on each fast bar close with `mtf_exit_instant`, and on every closed 15m bar).
 
+`mtf_entry_mode` (mtf_confirmed only) picks the ENTRY. "native" (default) = the plain 15m MACD cross on the closed bar. "forming15_at_5m" (Sys3 from
+2026-12-06) = the forming 15m candle is read at every 5m close: its MACD(12,26,9) is computed from the EMAs of the last CLOSED 15m bar with the 5m
+bar's close as the forming candle's close (what a live 15m chart draws), and a BUY fires when MACD is more than the tolerance
+max(`tolerance`, `tolerance_atr` x ATR14 of that last closed 15m bar) ABOVE the signal line after being at/below it (re-armed by any reading with
+gap <= 0; a reading inside the tolerance band does not fire but a later reading may). A new day arms only if the last close was at/below the signal.
+No buy from a 15m bar that closes at/after 15:00. This is `early k` of scripts/research_sys3_early_k.py (backtest) - the exit is unchanged.
+
 `armed` (a callable, default always-armed) is the manual-start gate: while it returns False the system is connected, has its history and
 builds bars/signals, but places NO order (entries and exits are recorded as skipped); a closing-bar signal carried to the open waits (up to
 STANDBY_CARRY_UNTIL) for the user's Start instead of being dropped. Manual force-exits from the dashboard are not affected.
@@ -98,6 +105,9 @@ MTF_EXIT_RULES = ("any_not_bullish", "all_bearish_or_native", "all_bearish")
 FORCED_EXIT_RULES = ("all_bearish_or_native", "all_bearish")     # rules with the forced (all exit timeframes bearish) exit
 STANDBY_CARRY_UNTIL = time(9, 20)   # a closing-bar signal carried to the open still waits for Start until this time, then is dropped
 INSTANT_EXIT_LAST = time(15, 15)   # an instant exit is judged on fast bars closing up to here; the closing 15:15 bar is left to the 15m path
+MTF_ENTRY_MODES = ("native", "forming15_at_5m")
+EARLY_ENTRY_TF = "5m"              # `forming15_at_5m`: the forming 15m candle is read each time a 5m bar closes (minute 5, 10 and 15 of the 15m bar)
+EARLY_ENTRY_CUTOFF = time(15, 0)   # ... and a reading inside a 15m bar that closes at/after this time never buys (same as the Baseline's 15:00 bar)
 BAR_COLUMNS = ["ts", "open", "high", "low", "close", "volume"]
 
 SignalSink = Callable[[Signal, str, str | None], None]   # (signal, status, reject_reason)
@@ -141,9 +151,13 @@ class SimpleRunner:
                  unlimited_cash: bool = False, mtf_entry_tfs: list[str] | None = None,
                  mtf_exit_tfs: list[str] | None = None, mtf_decision_tf: str | None = None,
                  mtf_strategy_id: str = "mtf", mtf_exit_rule: str = "any_not_bullish", mtf_exit_instant: bool = False,
-                 armed: Callable[[], bool] | None = None):
+                 armed: Callable[[], bool] | None = None, mtf_entry_mode: str = "native"):
         if mtf_exit_rule not in MTF_EXIT_RULES:
             raise ValueError(f"mtf_exit_rule must be one of {MTF_EXIT_RULES}, got {mtf_exit_rule!r}")
+        if mtf_entry_mode not in MTF_ENTRY_MODES:
+            raise ValueError(f"mtf_entry_mode must be one of {MTF_ENTRY_MODES}, got {mtf_entry_mode!r}")
+        if mtf_entry_mode != "native" and mtf_entry_tfs:
+            raise ValueError("mtf_entry_mode and mtf_entry_tfs (the predicted entry) are two different entries - set only one")
         if mtf_exit_instant and mtf_exit_rule not in FORCED_EXIT_RULES:
             raise ValueError(f"mtf_exit_instant needs mtf_exit_rule: one of {FORCED_EXIT_RULES}")
         self.bus = bus
@@ -169,6 +183,11 @@ class SimpleRunner:
         self.mtf_strategy_id = mtf_strategy_id
         self.mtf_exit_rule = mtf_exit_rule
         self.mtf_exit_instant = bool(mtf_exit_instant)
+        self.mtf_entry_mode = mtf_entry_mode
+        self._base15: dict[str, dict[datetime, _LiveMacd]] = defaultdict(dict)   # symbol -> closed decision-tf bar start -> the EMAs after it (forming15_at_5m)
+        self._early_armed: dict[str, bool] = {}          # symbol -> the next reading beyond the tolerance may buy
+        self._early_day: dict[str, date] = {}            # symbol -> the day `_early_armed` was last initialised for
+        self._early_tried: dict[str, datetime] = {}      # symbol -> 15m bucket a base rebuild was already attempted in
         self._fast_bull: dict[tuple[str, str], bool] = {}   # (symbol, timeframe) -> MACD above signal on its last closed bar
         self._mtf_entry_state: dict[str, bool | None] = {}   # symbol -> all mtf_entry_tfs bullish, as of the last decision bar
         self._mtf_exit_state: dict[str, bool | None] = {}    # symbol -> all mtf_exit_tfs bullish, as of the last decision bar
@@ -378,6 +397,11 @@ class SimpleRunner:
         if self.mtf_exit_instant and tf in (self.mtf_exit_tfs or []):
             if await self._instant_exit(candle, tf, feat, ctx):
                 return
+        if self.mtf_entry_mode == "forming15_at_5m":
+            if tf == self.mtf_decision_tf:
+                self._store_base15(sym, feat)
+            elif tf == EARLY_ENTRY_TF:
+                await self._early_entry(candle)
         if tf != self.mtf_decision_tf:
             return
 
@@ -393,7 +417,9 @@ class SimpleRunner:
         if self.mtf_exit_rule in FORCED_EXIT_RULES:
             # Checked FIRST, before any buy on this bar: a position bought on this very bar does not exist yet, so it is only judged from the
             # next closed 15m bar on, and a bar that sells never buys the same stock again. Level check - while held, every bar is judged.
-            if self.order_manager.has_position(sym, self.mtf_strategy_id):
+            pos15 = next((p for p in self.order_manager.open_positions if p.symbol == sym and p.strategy_id == self.mtf_strategy_id), None)
+            # (an early entry made at this very instant by the 5m reading is only judged from the next bar on, like a native buy of this bar)
+            if pos15 is not None and pos15.opened_at.replace(tzinfo=None) < candle.end.replace(tzinfo=None):
                 fast = [self._fast_bull.get((sym, t)) for t in (self.mtf_exit_tfs or [])]
                 forced = bool(fast) and all(s is False for s in fast)        # a timeframe with no closed bar yet (None) never counts as bearish
                 native = self.mtf_exit_rule == "all_bearish_or_native" and macd < sig      # "all_bearish": the 15m MACD never sells on its own
@@ -417,7 +443,7 @@ class SimpleRunner:
                     timeframe=tf, entry=entry,
                     reason=f"MTF predicted entry: {'+'.join(self.mtf_entry_tfs)} all MACD-bullish"),
                     candle.end, candle.close, ctx=ctx)
-        elif len(feat) > 1:
+        elif self.mtf_entry_mode == "native" and len(feat) > 1:
             pm, ps = feat["macd"].iloc[-2], feat["macd_signal"].iloc[-2]
             if pd.notna(pm) and pd.notna(ps) and pm <= ps and macd > sig:
                 await self._act(sym, Signal(
@@ -439,6 +465,91 @@ class SimpleRunner:
                 timeframe=tf, entry=entry,
                 reason=f"MTF predicted exit: {'+'.join(self.mtf_exit_tfs or [])} no longer all MACD-bullish"),
                 candle.end, candle.close, ctx=ctx)
+
+    # ------------------------------------------------------------------ "forming15_at_5m" entry
+    @staticmethod
+    def _macd_base(feat: pd.DataFrame) -> "_LiveMacd | None":
+        """The EMAs after the newest bar of `feat` (the base a forming candle's MACD is computed from), or None while MACD is not defined yet."""
+        macd, sig = feat["macd"].to_numpy(dtype=float), feat["macd_signal"].to_numpy(dtype=float)
+        if len(feat) == 0 or np.isnan(macd[-1]) or np.isnan(sig[-1]):
+            return None
+        close = feat["close"].astype(float)
+        return _LiveMacd(last_start=pd.Timestamp(feat["ts"].iloc[-1]).to_pydatetime(),
+                         e12=float(ind.ema(close, 12).iloc[-1]), e26=float(ind.ema(close, 26).iloc[-1]), sig=float(sig[-1]),
+                         gap=float(macd[-1] - sig[-1]), atr=_f(feat["atr_14"].iloc[-1]), state=None)
+
+    def _store_base15(self, sym: str, feat: pd.DataFrame) -> None:
+        base = self._macd_base(feat)
+        if base is None:
+            return
+        bases = self._base15[sym]
+        bases[base.last_start] = base
+        for old in sorted(bases)[:-4]:
+            del bases[old]
+
+    def _early_base(self, sym: str, bucket: datetime) -> "_LiveMacd | None":
+        """The EMAs after the last 15m bar that closed BEFORE `bucket` (the bar a 5m reading inside `bucket` is forming): the bar one step back, or the
+        previous session's last bar for the first bucket of a day. Rebuilt from the series once per bucket if the bar-close event has not stored it."""
+        step = timedelta(minutes=minutes(self.mtf_decision_tf or "15m"))
+
+        def lookup() -> "_LiveMacd | None":
+            bases = self._base15.get(sym, {})
+            b = bases.get(bucket - step)
+            if b is None and bucket.time() == SESSION_OPEN:
+                prior = [x for k, x in bases.items() if k.date() < bucket.date()]
+                b = max(prior, key=lambda x: x.last_start) if prior else None
+            return b
+        b = lookup()
+        if b is not None or self._early_tried.get(sym) == bucket:
+            return b
+        self._early_tried[sym] = bucket
+        key = (sym, self.mtf_decision_tf or "15m")
+        if self._require_history and key not in self._ready:
+            return None
+        df = self._build_df(key)
+        df = df[df["ts"] < pd.Timestamp(bucket)]
+        if len(df) >= MIN_BARS_TO_RUN:
+            base = self._macd_base(build_features(df, key[1], core_only=True))
+            if base is not None:
+                self._base15[sym][base.last_start] = base
+        return lookup()
+
+    async def _early_entry(self, candle: Candle) -> None:
+        """One reading of the forming 15m candle, at the close of a 5m bar (`candle`). See the module docstring ("forming15_at_5m")."""
+        sym = candle.symbol
+        if not self._is_watched(sym):
+            return
+        bucket = _bucket_start(candle.start, self.mtf_decision_tf or "15m")
+        base = self._early_base(sym, bucket)
+        if base is None:
+            return
+        a12, a26, a9 = 2 / 13, 2 / 27, 2 / 10
+        price = float(candle.close)
+        e12, e26 = a12 * price + (1 - a12) * base.e12, a26 * price + (1 - a26) * base.e26
+        macd = e12 - e26
+        sig = a9 * macd + (1 - a9) * base.sig
+        gap = macd - sig
+        tol = max(self.tolerance, self.tolerance_atr * base.atr) if base.atr else self.tolerance
+        day = candle.start.date()
+        if self._early_day.get(sym) != day:                # a new day arms only if the last close was still at/below the signal line
+            self._early_day[sym] = day
+            self._early_armed[sym] = bool(base.gap <= 0)
+        if gap <= 0:
+            self._early_armed[sym] = True
+            return
+        if gap <= tol or not self._early_armed.get(sym):
+            return                                         # inside the tolerance band (a later reading may still pass), or already used since the last dip
+        self._early_armed[sym] = False
+        if (bucket + timedelta(minutes=minutes(self.mtf_decision_tf or "15m"))).time() >= EARLY_ENTRY_CUTOFF:
+            return                                         # no new buys from the bar closing 15:00 (the armed flag is consumed, like the backtest)
+        atr = base.atr if base.atr else price * 0.02
+        stop = price * (1 - self.stop_loss_pct) if self.stop_loss_pct else price - 10 * atr
+        ctx = sizing.SizeContext(hist_jump=gap - base.gap, atr=base.atr, trend_score=self.trend_scores.get(sym))
+        await self._act(sym, Signal(
+            symbol=sym, side=Side.BUY, horizon=Horizon.INTRADAY, stop_loss=stop, strategy_id=self.mtf_strategy_id, strategy_version="v1",
+            ts=pd.Timestamp(candle.start), timeframe=self.mtf_decision_tf or "15m", entry=price,
+            reason=f"early entry: forming 15m MACD {macd:.4f} > signal {sig:.4f}, gap {gap:+.4f} > tolerance {tol:.4f} "
+                   f"(k x ATR14), read at the {candle.end:%H:%M} 5m close"), candle.end, price, ctx=ctx)
 
     async def _instant_exit(self, candle: Candle, tf: str, feat: pd.DataFrame, ctx: sizing.SizeContext) -> bool:
         """Sys3's FORCED exit without waiting for the 15m bar: called each time an exit timeframe closes a bar (its flag is already updated).

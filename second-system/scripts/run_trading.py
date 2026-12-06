@@ -249,6 +249,7 @@ async def run(settings, log, args) -> int:
                           mtf_strategy_id=mtf_strategy_id,
                           mtf_exit_rule=cfg.get("mtf_exit_rule", "any_not_bullish"),
                           mtf_exit_instant=bool(cfg.get("mtf_exit_instant", False)),
+                          mtf_entry_mode=cfg.get("mtf_entry_mode", "native") if signal_mode == "mtf_confirmed" else "native",
                           armed=lambda: pc.is_armed(settings, args.mode))        # manual start: no order until the user presses Start (trading.manual_start)
     mds = MarketDataService(bus, calendar, conn, settings.section("candles").get("timeframes", ["1m", "5m", "15m", "1h", "1d"]),
                             settings.paths.live_data / "live", source=f"angel-{mode.value.lower()}")

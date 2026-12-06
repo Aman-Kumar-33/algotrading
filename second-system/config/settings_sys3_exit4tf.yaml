@@ -8,7 +8,7 @@
 extends: settings.yaml
 
 instance:
-  name: "Sys3 (native entry, exit 1/3/5/10m)"
+  name: "Sys3 (early 5m entry, exit 1/3/5/10m)"
   label: "SYS3"                     # prefix of every Telegram message from this system
   port: 8769
   feed_group: mtf                 # its own Angel websocket (feed.hubs in settings.yaml)
@@ -32,7 +32,16 @@ candles:
 trading:
   intraday_timeframe: 15m
   signal_mode: mtf_confirmed
-  # mtf_entry_tfs intentionally absent/empty = entry is the plain native 15m crossover (not predicted).
+  # mtf_entry_tfs intentionally absent/empty = no PREDICTED entry (that is a different entry, see mtf_entry_tfs in the strategy docs).
+  # 2026-12-06 (user: "entry on macd 5m for better entry, with tolerance to avoid bad trades"): mtf_entry_mode forming15_at_5m = the forming 15m candle is
+  # read at every 5m close (minute 5, 10, 15 of the bar); BUY when its MACD(12,26,9) is more than max(macd_cross_tolerance, macd_cross_tolerance_atr x
+  # ATR14 of the last closed 15m bar) above the signal line after being at/below it; no buy from a 15m bar closing at/after 15:00. Exit unchanged.
+  # Backtest (scripts/research_sys3_early_k.py, k 0.050-0.100, Oct-Nov / May-Sep / Apr-May, delivery as Sys3 trades): every k loses; k=0.080 has the best
+  # pooled net/trade (-461) and best mean rank over the three windows; the whole curve is flat within ~Rs 12 (SE ~Rs 60-150), and k=0 (floor only) is
+  # no worse in Oct-Nov (-353 vs -372), i.e. the tolerance does not demonstrably remove bad trades. To go back to the plain 15m cross: mtf_entry_mode: native.
+  mtf_entry_mode: forming15_at_5m
+  macd_cross_tolerance: 0.02
+  macd_cross_tolerance_atr: 0.080
   mtf_exit_tfs: [1m, 3m, 5m, 10m]
   # all_bearish_or_native = the design as specified: while a long is held, on every closed 15m bar SELL as soon as MACD < signal on ALL of
   # 1m, 3m, 5m and 10m (forced exit, before the 15m MACD has turned) OR the 15m MACD itself is below its signal line - whichever comes first.
