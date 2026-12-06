@@ -68,6 +68,16 @@ h2 { margin-top: 0; font-size: 15px; letter-spacing: 1px; text-transform: upperc
 .pos { color: var(--green); }
 .neg { color: var(--red); }
 
+/* --- stock detail modal: quote strip (open/high/low/prev close/volume/range) --- */
+.quote-strip {
+  display: flex; gap: 20px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 10px;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px;
+}
+.quote-cell { display: flex; flex-direction: column; gap: 2px; min-width: 70px; }
+.quote-label { font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+.quote-value { font-family: var(--mono); font-size: 15px; font-variant-numeric: tabular-nums; }
+.quote-sub { font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+
 table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
 th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; font-family: var(--mono); }
 th:first-child, td:first-child { text-align: left; font-family: inherit; }
@@ -227,3 +237,64 @@ tr.clickable-row:hover { background: var(--panel-2); }
   position: absolute; background: var(--panel-2); border: 1px solid var(--accent); color: var(--text);
   font-size: 12px; padding: 6px 10px; border-radius: 4px; pointer-events: none; white-space: nowrap; z-index: 5;
 }
+
+/* --- Strategy Vault / Stocks pages --- */
+main.main-content { max-width: 1480px; }
+.table-wrap { overflow-x: auto; }
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { color: var(--text); }
+th.num, td.num { text-align: right; }
+tbody tr.clickable { cursor: pointer; }
+tbody tr:not(.clickable):hover { background: none; cursor: default; }
+tbody tr.active-row { background: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
+table.vault-table th, table.vault-table td { padding: 7px 10px; font-size: 12px; }
+.run-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+.run-dot.on { background: var(--green); box-shadow: 0 0 6px #2ecc71a0; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 9px; font-size: 11px; border: 1px solid var(--border); color: var(--muted); }
+.pill.accent { color: var(--accent); border-color: var(--accent); }
+.pill.good { color: var(--green); border-color: #1f6b3d; }
+.pill.bad { color: var(--red); border-color: #6b2a2a; }
+
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 12px 0 18px; }
+.kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; }
+.kpi .k-label { font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+.kpi .k-value { font-family: var(--mono); font-size: 18px; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.kpi .k-sub { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 1px; }
+
+.chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+.chart-card { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; min-width: 0; }
+.chart-card.wide { grid-column: 1 / -1; }
+.chart-card-title { font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+@media (max-width: 1100px) { .chart-grid { grid-template-columns: 1fr; } }
+
+.inspector { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 16px; }
+.inspector-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+.inspector-head h2 { margin: 0; }
+.desc { color: var(--muted); font-size: 13px; max-width: 900px; margin: 4px 0 8px; }
+.tab-row { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: 14px 0; flex-wrap: wrap; }
+.tab-btn { background: none; color: var(--muted); border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 14px; font-size: 12px; letter-spacing: 1px; text-transform: uppercase; }
+.tab-btn.active { color: var(--text); border-bottom-color: var(--accent); }
+.kv-table td { font-family: inherit; }
+.kv-table td:last-child { text-align: right; font-family: var(--mono); }
+
+.heat { text-align: right; font-family: var(--mono); }
+.stock-filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+.stock-filters input { min-width: 200px; }
+.sys-chip { display: inline-block; font-family: var(--mono); font-size: 10px; padding: 1px 6px; border-radius: 3px; border: 1px solid var(--border); color: var(--muted); }
+
+/* --- which system is this window? a name badge in the top bar + a coloured strip above every page, one colour per system --- */
+.sys-macd_baseline { --sys: #4f8cff; }
+.sys-sys3_exit4tf  { --sys: #ffb020; }
+.sys-sys5_mfi_bounce { --sys: #9085e9; }
+.sys-none { --sys: var(--border); }
+header.topbar { border-bottom: 2px solid var(--sys, var(--border)); }
+.sys-badge {
+  font-family: var(--mono); font-size: 13px; font-weight: 600; color: #0b0d10; background: var(--sys, var(--accent));
+  padding: 3px 12px; border-radius: 4px; letter-spacing: .5px;
+}
+.sys-strip {
+  display: flex; align-items: baseline; gap: 12px; margin: 0 0 14px; padding: 8px 14px; background: var(--panel);
+  border: 1px solid var(--border); border-left: 4px solid var(--sys, var(--accent)); border-radius: 4px; font-size: 13px;
+}
+.sys-strip b { color: var(--sys, var(--text)); letter-spacing: .3px; }
+.sys-strip span { color: var(--muted); }

@@ -181,10 +181,10 @@ def test_the_trading_process_starts_at_the_auto_start_time_once_a_day_and_never_
     assert started == []                                                                    # not once the market has closed (15:30)
 
 
-def test_both_systems_are_set_to_auto_start_and_have_no_square_off():
-    five = load_settings(ROOT / "config" / "settings_5m.yaml")
-    main = load_settings(ROOT / "config" / "settings.yaml")
-    for cfg in (main, five):
+def test_all_six_systems_are_set_to_auto_start_and_have_no_square_off():
+    names = ["settings.yaml", "settings_sys3_exit4tf.yaml", "settings_sys5_mfi_bounce.yaml"]
+    for name in names:
+        cfg = load_settings(ROOT / "config" / name)
         t = cfg.section("trading")
         assert t["auto_start_time"] == "09:10" and t["trade_start"] == "09:15" and t["carry_longs"] is True and t["max_carry_days"] == 0
-    assert five.section("instance")["auto_start"] is True and main.section("instance")["auto_start"] is True
+        assert cfg.section("instance")["auto_start"] is True

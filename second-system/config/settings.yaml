@@ -6,14 +6,25 @@ paths:
   live_data: data                   # SQLite database + live/replay candle & tick snapshots
   logs: logs
 
-# Which dashboard this is. The "5 minute" system (settings_5m.yaml) overrides these.
+# Which dashboard this is. "MACD Baseline" is the native 15m system; 5 sibling systems (settings_sys*.yaml) override these.
 instance:
-  name: ""                          # empty = the main system
+  name: "MACD Baseline"
   port: 8766
+  feed_group: baseline              # which shared Angel websocket this system's ticks come from (see `feed` below)
   auto_start: true                  # paper trading starts by itself at 09:00 on trading days
-  history_peers: [settings_5m.yaml] # the dashboard also reads this system's cached Angel history (charts only - no effect on trading)
+  history_peers: [settings_sys3_exit4tf.yaml, settings_sys5_mfi_bounce.yaml]   # the dashboard also reads these systems' cached Angel history (charts only - no effect on trading)
   links:                            # extra systems shown in the sidebar
-    - {key: five_minute, name: "5 Minute System", url: "http://127.0.0.1:8767/", exe: both_systems.exe, script: scripts/both_systems.py, args: ["--only", "5m"]}
+    - {key: sys3_exit4tf, name: "Sys3: native entry, exit 1/3/5/10m", url: "http://127.0.0.1:8769/", exe: all3systems.exe, script: scripts/both_systems.py, args: ["--only", "sys3_exit4tf"]}
+    - {key: sys5_mfi_bounce, name: "Sys5: MFI bounce", url: "http://127.0.0.1:8771/", exe: all3systems.exe, script: scripts/both_systems.py, args: ["--only", "sys5_mfi_bounce"]}
+
+# Angel One allows only 3 websocket (live tick) connections per client code. The three systems therefore hold one feed each: each
+# feed group is ONE Angel socket held by a small hub process (scripts/feed_hub.py, started by the first trading process of the
+# group) that fans the ticks out to its trading processes over its own local port. A system's group is `instance.feed_group`.
+feed:
+  hubs:
+    baseline: 8781                  # MACD Baseline
+    mtf: 8782                       # Sys3 - native 15m MACD entry, exit predicted from 1m/3m/5m/10m
+    mflow: 8783                     # Sys5 - MFI bounce
 
 market:
   timezone: Asia/Kolkata
@@ -43,8 +54,10 @@ trading:
   max_open_positions: 0             # 0 = no limit on open positions (both systems): every MACD buy is taken
   unlimited_capital: true           # true = cash never limits a buy (we are testing the MACD signals, not the money). `paper_capital` is then only the
                                     # yardstick for the trade size: each buy is 5-25% of it (min/default/max_position_pct)
-  cost_model: delivery              # delivery = every trade is charged as a DELIVERY trade (STT 0.1% on buy and sell, delivery stamp duty, DP charge on
-                                    # the sell) even when it is bought and sold on the same day. (intraday = only a position held overnight pays them)
+  cost_model: delivery              # delivery = EVERY trade is charged as a DELIVERY trade (STT 0.1% on buy and sell, delivery stamp duty, DP charge on the sell),
+                                    # also when it is bought and sold on the same day - a deliberately conservative yardstick for these delivery systems. (Brokerage is
+                                    # the lower of Rs 20 or 0.1% per order either way.) intraday = what the exchange charges for a same-day round trip (STT 0.025% on
+                                    # the sell only); only a position held overnight then pays the delivery charges.
   record_research_data: false       # true = save every tick/bar/MACD value/decision of the listed stocks for the tolerance study. Off: with all 50
                                     # stocks it would also pull 50 official bar series from Angel after the close, in competition with the
                                     # after-close history load (the study is finished)
@@ -68,8 +81,13 @@ trading:
                                     # sell (or the 5% stop of the 5 minute system / a force-exit). A buy from the 15:15 closing bar is done at the next open.
                                     # (false = intraday only: every position is sold at `square_off`, no new buys after it)
   max_carry_days: 0                 # 0 = a long is held as many days as it needs (carry_longs: true). A number = sell a long still open after that many days
-  auto_start_time: "09:10"           # both systems' trading processes start by themselves at this time on trading days - logged in and
-                                    # listening five minutes before the open, so the first tick of 09:15 is theirs
+  auto_start_time: "09:10"           # the trading processes start by themselves at this time on trading days - logged in to Angel, history loaded,
+                                    # subscribed and listening five minutes before the open, so the first tick of 09:15 is theirs ...
+  manual_start: false               # false (2026-11-30, user's request) = the process that starts at 09:10 trades BY ITSELF from `trade_start` (09:15), no Start press.
+                                    # true (2026-11-29) = "standby": connected + watching but no order until YOU press Start on the dashboard (Start arms
+                                    # today's trading at once - no login or history fetch; Stop disarms)
+  stock_box_only: true              # true = trade ONLY the stocks typed into this system's stock box on the dashboard (saved per system); an empty box means
+                                    # nothing is bought (no auto picks, no whole index). Open positions are always still managed/exited.
   trade_start: "09:15"              # no order before this time (both systems)
   square_off: "15:00"               # only used when carry_longs is false (intraday): all positions are closed at market at this time
   profit_lock_stop: false           # false = no sells except MACD crosses / manual exits (true = old breakeven stop)
@@ -77,7 +95,16 @@ trading:
   symbols: []                       # HAND-PICKED LIST, e.g. [RELIANCE, HDFCBANK, ICICIBANK]. Empty (and an empty
                                     # dashboard box) = auto mode: today's top `trending_count` stocks of `universe`.
                                     # (the dashboard's stock box and `run_trading.py --symbols` override this)
-  universe: nifty200                # the index that is monitored and traded (trade_universe: all) or ranked (auto mode)
+  universe: nifty50                 # the index that is monitored and traded (trade_universe: all) or ranked (auto mode)
+  extra_symbols: [CHENNPETRO, FINCABLES, JINDALSTEL, KALYANKJIL, AZAD]   # TEMPORARY (added 2026-11-27): stocks traded on top of `universe` by all three
+                                    # systems (Sys3/Sys5 follow this file). Chennai Petroleum, Finolex Cables, Jindal Steel, Kalyan Jewellers, Azad Engineering.
+                                    # Remove the line (or set []) to go back to the plain index.
+  extra_info:                       # company / industry shown on the Stocks page for the extras
+    CHENNPETRO: [Chennai Petroleum Corporation, Oil Gas & Consumable Fuels]
+    FINCABLES: [Finolex Cables, Capital Goods]
+    JINDALSTEL: [Jindal Steel & Power, Metals & Mining]
+    KALYANKJIL: [Kalyan Jewellers India, Consumer Durables]
+    AZAD: [Azad Engineering, Capital Goods]
   intraday_timeframe: 15m
   history_days: 60                  # calendar days of Angel One bars fetched at start as MACD warm-up (~40 sessions)
   history_bars: 500                 # most-recent bars kept in the series fed to the strategy

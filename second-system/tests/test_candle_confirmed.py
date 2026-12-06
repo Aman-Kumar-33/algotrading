@@ -186,12 +186,8 @@ def test_trade_start_is_compared_with_the_candle_close_so_the_first_candle_can_b
     assert c.end.time() >= time(9, 20)
 
 
-# ---------------------------------------------------------------------- settings: 5m system as asked, main system untouched
-def test_the_5m_settings_ask_for_the_requested_rules_and_the_main_system_is_unchanged():
-    five = load_settings(ROOT / "config" / "settings_5m.yaml").section("trading")
-    assert five["intraday_timeframe"] == "5m" and five["signal_mode"] == "candle_confirmed"
-    assert five["macd_cross_tolerance"] == 0.04 and five["macd_cross_tolerance_atr"] == 0.04 and five["stop_loss_pct"] == 0.05
-    assert five["trade_start"] == "09:15" and five["carry_longs"] is True                       # delivery: no square-off
+# The "5 minute" system this settings-file test covered was removed in the NIFTY50/6-system restructuring -
+# "candle_confirmed" mode itself (tested above against synthetic candles) is unchanged and still available.
     main = load_settings(ROOT / "config" / "settings.yaml").section("trading")
     assert main["intraday_timeframe"] == "15m"
     assert main.get("signal_mode", "bar_close") == "bar_close"

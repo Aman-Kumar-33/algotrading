@@ -94,6 +94,25 @@ class AngelOneAdapter(BrokerAdapter):
         log.info("Angel One session established", extra={"data": {"client_code": self.client_code}})
         return self.session
 
+    def login_with_retry(self, delays: tuple[float, ...] = (4.0, 10.0, 25.0, 60.0), sleep=None) -> dict[str, Any]:
+        """`login`, retried when Angel's login rate limiter refuses ("Access denied because of exceeding access rate") - the
+        morning start logs in once per trading process and once per feed hub within a minute. Each wait gets a random jitter so
+        the processes do not retry in lockstep. The last failure is raised."""
+        import random
+        import time
+        sleep = sleep or time.sleep
+        for attempt in range(len(delays) + 1):
+            try:
+                return self.login()
+            except Exception as exc:  # noqa: BLE001 - SDK transport errors, rate limits and AngelLoginError alike
+                if attempt == len(delays):
+                    raise
+                wait = delays[attempt] + random.uniform(0, 3)
+                log.warning("Angel One login failed - retrying", extra={"data": {"attempt": attempt + 1, "wait_s": round(wait, 1),
+                                                                                   "error": repr(exc)[:200]}})
+                sleep(wait)
+        raise AngelLoginError("unreachable")
+
     # ------------------------------------------------------------------ BrokerAdapter interface
     async def connect(self) -> None:
         import asyncio

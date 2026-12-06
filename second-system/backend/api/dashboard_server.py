@@ -20,7 +20,10 @@ Routes:
   GET  /api/strategy_equity?id=&mode=paper|live -> that strategy's live/paper equity curve from the DB
   GET  /api/candles?symbol=&timeframe=30m&limit=300&mode= -> OHLC candles + MACD lines + MACD cross signals + trade markers
   GET  /api/events?mode=paper|live&since=    -> parsed log lines newer than `since` (drives animation)
-  GET  /api/logs?source=run_trading_paper&lines=200
+  GET  /api/vault?mode=paper|live            -> the Strategy Vault table: one row per system/strategy (whole fleet)
+  GET  /api/vault/strategy?key=&mode=        -> everything about one system's strategy (stats, curves, distributions, trades)
+  GET  /api/stocks?mode=paper|live           -> every NIFTY 50 stock: result per system/strategy, open positions
+  GET  /api/stocks/detail?symbol=&mode=      -> one stock's trades and curves in every system
   POST /api/paper/start {symbols?}  | /api/paper/stop
   POST /api/live/start {confirm: "I_ACCEPT_REAL_MONEY_RISK", symbols?}  | /api/live/stop
 """
@@ -38,6 +41,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from backend.analytics import backtest_views as bv
 from backend.analytics import dashboard_data as dd
+from backend.analytics import vault
 from backend.core.config import Settings
 from backend.data import watchlist
 from backend.execution import process_control as pc
@@ -68,6 +72,10 @@ def _send_static(handler: BaseHTTPRequestHandler, path: Path) -> None:
     handler.send_response(200)
     handler.send_header("Content-Type", mimetypes.guess_type(str(path))[0] or "application/octet-stream")
     handler.send_header("Content-Length", str(len(body)))
+    # Vite names every file under assets/ by its content hash: cache them for good so a reload / tab switch never re-downloads
+    # the app; index.html (which names the current hashes) is always re-read, so a new build is picked up at once.
+    hashed = path.parent.name == "assets"
+    handler.send_header("Cache-Control", "public, max-age=31536000, immutable" if hashed else "no-cache")
     handler.end_headers()
     handler.wfile.write(body)
 
@@ -88,14 +96,13 @@ def _resolve_static(url_path: str) -> Path | None:
 
 
 def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
-    db_lock = threading.Lock()
-
     def with_db(fn):
-        conn = sqlite3.connect(str(settings.paths.db_file))
+        # a connection of its own per call - SQLite handles concurrent readers, and a process-wide lock here made every
+        # chart/table request wait behind whichever slow one (a chart computing its indicators) came first
+        conn = sqlite3.connect(str(settings.paths.db_file), timeout=10)
         conn.row_factory = sqlite3.Row
         try:
-            with db_lock:
-                return fn(conn)
+            return fn(conn)
         finally:
             conn.close()
 
@@ -174,9 +181,15 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                         tfm = tf_minutes(timeframe)
                     except ValueError:                     # 1d
                         tfm = None
-                    shown = dd.macd_overlay(candles_df, limit, confirm, square_off=sq, tf_minutes=tfm)
+                    indicator = dd.chart_indicator(settings)
                     trades = with_db(lambda conn: dd.db_trade_rows(conn, mode, 100, symbol))
-                    return _send_json(self, {"candles": shown["candles"].to_dict("records"), "macd": shown["macd"],
+                    if indicator == "mfi":
+                        shown = dd.mfi_overlay(candles_df, limit, tcfg.get("mfi_params"))
+                        extra = {"macd": [], "mfi": shown["mfi"], "levels": shown["levels"]}
+                    else:
+                        shown = dd.macd_overlay(candles_df, limit, confirm, square_off=sq, tf_minutes=tfm)
+                        extra = {"macd": shown["macd"], "mfi": [], "levels": None}
+                    return _send_json(self, {"candles": shown["candles"].to_dict("records"), "indicator": indicator, **extra,
                                              "signals": shown["signals"], "trades": trades,
                                              "stale": bool(candles_df.attrs.get("stale", False)),
                                              "context": dd.chart_context(settings, mode, symbol)})
@@ -188,10 +201,25 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                     mode = qs.get("mode", ["paper"])[0]
                     since = qs.get("since", [None])[0]
                     return _send_json(self, dd.pipeline_events(settings, f"run_trading_{mode}", since))
-                if path == "/api/logs":
-                    source = qs.get("source", ["run_trading_paper"])[0]
-                    n = int(qs.get("lines", ["200"])[0])
-                    return _send_json(self, dd.tail_log(settings, source, n))
+                if path == "/api/vault":
+                    mode = qs.get("mode", ["paper"])[0]
+                    return _send_json(self, with_db(lambda conn: vault.vault_table(settings, mode, conn)))
+                if path == "/api/vault/strategy":
+                    mode = qs.get("mode", ["paper"])[0]
+                    key = qs.get("key", [""])[0]
+                    try:
+                        return _send_json(self, with_db(lambda conn: vault.strategy_detail(settings, key, mode, conn)))
+                    except KeyError as exc:
+                        return _send_json(self, {"error": str(exc)}, 404)
+                if path == "/api/stocks":
+                    mode = qs.get("mode", ["paper"])[0]
+                    return _send_json(self, with_db(lambda conn: vault.stock_performance(settings, mode, conn)))
+                if path == "/api/stocks/detail":
+                    mode = qs.get("mode", ["paper"])[0]
+                    symbol = qs.get("symbol", [""])[0]
+                    if not symbol:
+                        return _send_json(self, {"error": "symbol is required"}, 400)
+                    return _send_json(self, with_db(lambda conn: vault.stock_detail(settings, symbol, mode, conn)))
                 return _send_json(self, {"error": "not found"}, 404)
             except Exception as exc:  # noqa: BLE001 - one bad request must not take the server down
                 return _send_json(self, {"error": repr(exc)}, 500)
@@ -219,7 +247,7 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                     if not pc.has_work(settings, "paper", body.get("symbols")):
                         return _send_json(self, {"error": "add the stocks to check in the Paper Trading box first - "
                                                           "with no stock list there is nothing to run"}, 400)
-                    return _send_json(self, pc.start(settings, "paper", body.get("symbols")))
+                    return _send_json(self, pc.start(settings, "paper", body.get("symbols"), arm_now=not body.get("auto")))
                 if path == "/api/paper/stop":
                     return _send_json(self, pc.stop(settings, "paper"))
                 if path == "/api/live/start":
@@ -274,7 +302,7 @@ def _open_instance(handler, settings, key: str) -> None:
     if not _port_open(host, port):
         root = settings.paths.root
         if getattr(sys, "frozen", False) and link.get("args"):
-            # the packaged program IS the launcher (both_systems.exe, wherever it sits): start the other system with it
+            # the packaged program IS the launcher (all3systems.exe, wherever it sits): start the other system with it
             args = [sys.executable, *link.get("args", []), "--no-browser"]
         else:
             args = [pc._python_for_scripts(settings), str(root / link["script"]), *link.get("args", []), "--no-browser"]

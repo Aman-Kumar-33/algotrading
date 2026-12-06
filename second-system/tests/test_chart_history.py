@@ -327,10 +327,16 @@ def test_a_current_series_is_not_stale_and_starts_no_refresh(tmp_path):
     assert not stale and len(out) == 50
 
 
-def test_only_a_stock_with_nothing_cached_waits_for_its_first_fetch(tmp_path):
+def test_a_stock_with_nothing_cached_answers_at_once_and_is_fetched_in_the_background(tmp_path):
+    """The dashboard never makes a person wait for Angel (a cold daily chart used to take ~26 s): nothing cached = an immediate
+    "stale" answer with no bars, the fetch runs in the background and the page asks again in a moment."""
     s, _ = _settings(tmp_path)
-    out, stale = ch.chart_history_ex(s, "SBIN", "5m", 50, now=NOW, fetch=lambda *a: _bars(DAYS, 5), blocking=False, refresh=_no_fetch)
-    assert not stale and len(out) == 50
+    asked, waited = [], []
+    out, stale = ch.chart_history_ex(s, "SBIN", "5m", 50, now=NOW, fetch=lambda *a: waited.append(a) or _bars(DAYS, 5), blocking=False,
+                                     refresh=lambda *a: asked.append(a[1:3]))
+    assert out is None and stale and asked == [("SBIN", "5m")] and not waited
+    out, stale = ch.chart_history_ex(s, "SBIN", "5m", 50, now=NOW, fetch=lambda *a: _bars(DAYS, 5), blocking=True, refresh=_no_fetch)
+    assert not stale and len(out) == 50                    # a caller that does wait (the trading process) still gets its first fetch
 
 
 def test_the_route_reports_stale_and_never_calls_angel_itself(tmp_path, monkeypatch):
@@ -383,9 +389,10 @@ def test_the_main_dashboard_reads_the_5_minute_systems_cache_instead_of_fetching
     assert len(ch._systems(five)) == 1                                   # a system never lists itself as its own peer
 
 
-def test_the_shipped_settings_make_the_main_dashboard_a_reader_of_the_5_minute_cache():
+def test_the_shipped_settings_make_the_main_dashboard_a_reader_of_the_other_systems_caches():
     main = load_settings(ROOT / "config" / "settings.yaml")
-    assert main.section("instance")["history_peers"] == ["settings_5m.yaml"]
+    assert main.section("instance")["history_peers"] == [
+        "settings_sys3_exit4tf.yaml", "settings_sys5_mfi_bounce.yaml"]
     assert main.section("trading")["intraday_timeframe"] == "15m"
 
 

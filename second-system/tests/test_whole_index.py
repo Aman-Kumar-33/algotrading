@@ -1,5 +1,5 @@
 """The whole NIFTY 50 is monitored and traded by both systems (no top-10 list), with no limit on open positions; the chart draws the
-system's own closes; both_systems.exe opens the two systems in two browser tabs.
+system's own closes; both_systems.exe opens every running system in its own browser tab.
 
 Run from second-system/:  python -m pytest tests -q
 """
@@ -40,28 +40,31 @@ def _quiet(monkeypatch):
 
 
 def _pair(tmp_path):
-    """The real settings files, only the folders moved into tmp_path - exactly as the two systems are configured."""
+    """The real main settings file, plus a synthetic second system on a different timeframe (5m, candle_confirmed) -
+    the shipped "5 minute" system this used to be built from was removed in the NIFTY50/6-system restructuring, but
+    the capability under test here (a second system on its own timeframe, following the main system's stock list)
+    is generic and still fully supported."""
     main = tmp_path / "main.yaml"
     main.write_text(f"extends: {(ROOT / 'config' / 'settings.yaml').as_posix()}\ninstance:\n  history_peers: []\n"
-                    f"paths:\n  live_data: {(tmp_path / 'data').as_posix()}\n  logs: {(tmp_path / 'logs').as_posix()}\n", encoding="utf-8")
+                    f"paths:\n  live_data: {(tmp_path / 'data').as_posix()}\n  logs: {(tmp_path / 'logs').as_posix()}\n"
+                    "trading:\n  stock_box_only: false\n  manual_start: false\n", encoding="utf-8")       # the opt-out of the 2026-11-29 box-only default
     five = tmp_path / "five.yaml"
-    five.write_text(f"extends: {(ROOT / 'config' / 'settings_5m.yaml').as_posix()}\ninstance:\n  history_peers: []\n  follow: {main.as_posix()}\n"
-                    f"paths:\n  live_data: {(tmp_path / 'data_five').as_posix()}\n  logs: {(tmp_path / 'logs').as_posix()}\n", encoding="utf-8")
+    five.write_text(f"extends: {(ROOT / 'config' / 'settings.yaml').as_posix()}\ninstance:\n  history_peers: []\n  follow: {main.as_posix()}\n"
+                    f"paths:\n  live_data: {(tmp_path / 'data_five').as_posix()}\n  logs: {(tmp_path / 'logs').as_posix()}\n"
+                    "trading:\n  stock_box_only: false\n  manual_start: false\n  intraday_timeframe: 5m\n  signal_mode: candle_confirmed\n  macd_cross_tolerance: 0.04\n"
+                    "  macd_cross_tolerance_atr: 0.04\n  stop_loss_pct: 0.05\n", encoding="utf-8")
     main.write_text(main.read_text(encoding="utf-8").replace("history_peers: []", f"history_peers: [{five.as_posix()}]"), encoding="utf-8")   # as in the real config
     return load_settings(main), load_settings(five)
 
 
 # ---------------------------------------------------------------------- the real config
-def test_both_real_configs_trade_the_whole_nifty200_as_delivery_with_no_limits():
-    for name in ("settings.yaml", "settings_5m.yaml"):
+def test_all_six_real_configs_trade_the_whole_nifty50_as_delivery_with_no_limits():
+    for name in ("settings.yaml", "settings_sys3_exit4tf.yaml", "settings_sys5_mfi_bounce.yaml"):
         t = load_settings(ROOT / "config" / name).section("trading")
-        assert t["trade_universe"] == "all" and t["universe"] == "nifty200" and t["trade_start"] == "09:15"
+        assert t["trade_universe"] == "all" and t["universe"] == "nifty50" and t["trade_start"] == "09:15"
         assert t["max_open_positions"] == 0 and t["unlimited_capital"] is True                 # no position limit, cash never limits a buy
         assert t["carry_longs"] is True and not t["max_carry_days"]                              # no square-off, held as many days as needed
-        assert t["cost_model"] == "delivery"
-    five = load_settings(ROOT / "config" / "settings_5m.yaml").section("trading")
-    assert five["macd_cross_tolerance"] == 0.04 and five["macd_cross_tolerance_atr"] == 0.04     # only the 5 minute system
-    assert load_settings(ROOT / "config" / "settings.yaml").section("trading").get("macd_cross_tolerance", 0.0) == 0.0
+        assert t["cost_model"] == "delivery"      # every trade is charged as delivery, even a same-day round trip
 
 
 # ---------------------------------------------------------------------- the stock list
@@ -154,7 +157,7 @@ def test_chart_uses_the_systems_own_closes_where_it_recorded_bars_and_leaves_the
     assert dd.with_own_closes(out, own.iloc[0:0]) is out
 
 
-# ---------------------------------------------------------------------- both_systems.exe: two tabs, one instance
+# ---------------------------------------------------------------------- both_systems.exe: one tab per system
 def _launcher():
     spec = importlib.util.spec_from_file_location("both_systems_under_test", ROOT / "scripts" / "both_systems.py")
     mod = importlib.util.module_from_spec(spec)
@@ -162,14 +165,14 @@ def _launcher():
     return mod
 
 
-def test_the_launcher_opens_the_two_systems_in_two_tabs(monkeypatch):
+def test_the_launcher_opens_the_three_systems_in_their_own_tabs(monkeypatch):
     mod = _launcher()
     opened = []
     monkeypatch.setattr(mod.webbrowser, "open", lambda url, *a, **k: opened.append(("window", url)))
     monkeypatch.setattr(mod.webbrowser, "open_new_tab", lambda url, *a, **k: opened.append(("tab", url)))
     monkeypatch.setattr(mod.time, "sleep", lambda *_: None)
     mod.open_tabs()
-    assert opened == [("window", "http://127.0.0.1:8766/"), ("tab", "http://127.0.0.1:8767/")]
+    assert opened == [("window", "http://127.0.0.1:8766/"), ("tab", "http://127.0.0.1:8769/"), ("tab", "http://127.0.0.1:8771/")]
 
 
 def test_a_second_launch_only_opens_the_tabs(monkeypatch, tmp_path):
@@ -180,7 +183,7 @@ def test_a_second_launch_only_opens_the_tabs(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "open_tabs", lambda: opened.append("tabs"))
     monkeypatch.setattr(mod, "spawn", lambda key: pytest.fail("a second launcher must not start anything"))
     assert mod.another_running() is True
-    assert mod.supervise(open_browser=True) == 0 and opened == ["tabs"]
+    assert mod.supervise(open_browser=True, stay_open=False) == 0 and opened == ["tabs"]
     mod.LOCK.write_text("999999999", encoding="utf-8")                                           # a dead one: not "running"
     assert mod.another_running() is False
 

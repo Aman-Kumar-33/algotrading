@@ -1,14 +1,28 @@
 import { useEffect, useState } from "react";
 import { api, fmt, forceExit as queueForceExit } from "../api.js";
 import StockChart from "./StockChart.jsx";
+import StockQuoteStrip from "./StockQuoteStrip.jsx";
 
 const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "1d"];
 
-export default function StockDetailModal({ symbol, mode = "paper", onClose }) {
+export default function StockDetailModal({ symbol, mode = "paper", systemName, onClose }) {
   const [timeframe, setTimeframe] = useState("15m");
   const [data, setData] = useState(null);
+  const [dailyData, setDailyData] = useState(null);
   const [openPositions, setOpenPositions] = useState([]);
   const [exitQueued, setExitQueued] = useState(false);
+
+  // a separate, one-off fetch of the daily series for the quote strip's range/volume stats - independent of
+  // whichever timeframe the chart itself is showing, so switching chart timeframes doesn't re-fetch this
+  useEffect(() => {
+    if (!symbol) return;
+    let alive = true;
+    setDailyData(null);
+    api(`/api/candles?symbol=${encodeURIComponent(symbol)}&timeframe=1d&mode=${mode}&limit=260`)
+      .then((d) => alive && setDailyData(d))
+      .catch(() => alive && setDailyData(null));
+    return () => { alive = false; };
+  }, [symbol, mode]);
 
   useEffect(() => {
     if (!symbol) return;
@@ -16,7 +30,7 @@ export default function StockDetailModal({ symbol, mode = "paper", onClose }) {
     let timer = null;
     let tries = 0;
     setData(null);
-    const empty = { candles: [], macd: [], signals: [], trades: [] };
+    const empty = { candles: [], macd: [], mfi: [], signals: [], trades: [] };
     const lastTs = (d) => (d?.candles?.length ? d.candles[d.candles.length - 1].ts : "");
     // the server answers at once from what it has; if that is behind the clock it fetches the missing bars in the
     // background (`stale`), so ask again shortly - then keep the chart growing while it is open
@@ -58,13 +72,14 @@ export default function StockDetailModal({ symbol, mode = "paper", onClose }) {
     const m = parseInt(ts.slice(11, 13), 10) * 60 + parseInt(ts.slice(14, 16), 10) + tfMin;
     return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
   };
-  const last = data?.macd?.length ? data.macd[data.macd.length - 1] : null;
+  const isMfi = data?.indicator === "mfi";
+  const last = isMfi ? (data?.mfi?.length ? data.mfi[data.mfi.length - 1] : null) : (data?.macd?.length ? data.macd[data.macd.length - 1] : null);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>{symbol}</h2>
+          <h2>{symbol}{systemName && <span className="hint" style={{ marginLeft: 10, fontWeight: 400 }}>{systemName}</span>}</h2>
           <div className="seg-group">
             {TIMEFRAMES.map((tf) => (
               <button key={tf} className={`seg-btn ${timeframe === tf ? "active" : ""}`} onClick={() => setTimeframe(tf)}>{tf}</button>
@@ -78,51 +93,69 @@ export default function StockDetailModal({ symbol, mode = "paper", onClose }) {
           <button className="ghost" onClick={onClose}>close</button>
         </div>
         {exitQueued && <p className="hint">exit queued - the table above refreshes once the trading process has filled it.</p>}
+        <StockQuoteStrip candles={data?.candles} dailyCandles={dailyData?.candles} />
         {data?.context && (
           <p className="hint" style={{ margin: "0 0 8px" }}>
-            {data.context.signal_mode === "candle_confirmed"
-              ? "BUY arrow = MACD crossed above its signal line and cleared the tolerance on a closed candle (the bar this system buys on); SELL arrow = the next cross down. "
-              : "Arrows mark every MACD cross on a closed candle. "}
+            {isMfi
+              ? "BUY arrow = the MFI dived under 20 and bounced off its trough by more than its own recent volatility on a closed candle; SELL arrow = it rose over 80 and pulled back off its peak. The MFI is this system's only indicator - there is no MACD here. "
+              : data.context.signal_mode === "candle_confirmed"
+                ? "BUY arrow = MACD crossed above its signal line and cleared the tolerance on a closed candle (the bar this system buys on); SELL arrow = the next cross down. "
+                : "Arrows mark every MACD cross on a closed candle. "}
             {!data.context.running && <b>The {data.context.system} system is not running, so nothing is bought or sold - press Start Paper Trading on its page. </b>}
             {data.context.running && !data.context.listed && <b>{symbol} is not on today's stock list, so it is never bought. </b>}
-            {data.context.trade_start ? `Buys only between ${data.context.trade_start} and ${data.context.square_off}; everything is sold at ${data.context.square_off}, so cross-down arrows after it are not drawn - the OUT marker is the exit.` : ""}
+            {data.context.trade_start && data.context.square_off ? `Buys only between ${data.context.trade_start} and ${data.context.square_off}; everything is sold at ${data.context.square_off}, so cross-down arrows after it are not drawn - the OUT marker is the exit.` : data.context.trade_start ? `Orders from ${data.context.trade_start}; nothing is squared off - a position is held (also over nights) until the sell signal.` : ""}
           </p>
         )}
         {!data && <p className="hint">loading...</p>}
         {data && data.candles.length === 0 && <p className="hint">no candles for {symbol} on {timeframe} yet.</p>}
         {data && data.candles.length > 0 && (
-          <StockChart candles={data.candles} macd={data.macd} signals={data.signals} trades={data.trades} timeframe={timeframe} />
+          <StockChart candles={data.candles} indicator={data.indicator || "macd"} macd={data.macd} mfi={data.mfi} levels={data.levels}
+                      signals={data.signals} trades={data.trades} timeframe={timeframe} />
         )}
-        {last && (
-          <p className="hint">latest bar {last.ts.slice(0, 16)} - MACD {last.macd} / signal {last.signal} /
-            histogram {last.hist} ({last.macd > last.signal ? "MACD above signal" : "MACD below signal"})</p>
-        )}
+        {last && (isMfi
+          ? <p className="hint">latest bar {last.ts.slice(0, 16)} - MFI(14) {last.mfi} ({last.mfi < 20 ? "oversold" : last.mfi > 80 ? "overbought" : "between 20 and 80"})</p>
+          : <p className="hint">latest bar {last.ts.slice(0, 16)} - MACD {last.macd} / signal {last.signal} /
+              histogram {last.hist} ({last.macd > last.signal ? "MACD above signal" : "MACD below signal"})</p>)}
         {recentSignals.length > 0 && (
           <>
-            <p className="section-label">MACD crosses on this chart (newest first) - compare with your own chart</p>
-            <table>
-              <thead><tr><th>Candle (starts)</th><th>Order time (candle closes)</th><th>Cross</th><th>Bar close</th><th>MACD</th><th>Signal</th></tr></thead>
-              <tbody>
-                {recentSignals.map((s, i) => (
-                  <tr key={i}><td>{s.ts.slice(0, 16)}</td><td>{s.ts.slice(0, 10)} {orderAt(s.ts)}</td>
-                    <td className={s.side === "BUY" ? "pos" : "neg"}>{s.side === "BUY" ? "bullish - BUY" : "bearish - SELL"}</td>
-                    <td>{fmt(s.close, 2)}</td><td>{s.macd}</td><td>{s.signal}</td></tr>
-                ))}
-              </tbody>
-            </table>
+            <p className="section-label">{isMfi ? "MFI bounce signals on this chart" : "MACD crosses on this chart"} (newest first) - compare with your own chart</p>
+            {isMfi ? (
+              <table>
+                <thead><tr><th>Candle (starts)</th><th>Order time (next candle opens)</th><th>Signal</th><th>Bar close</th><th>MFI</th><th>Trough / peak</th></tr></thead>
+                <tbody>
+                  {recentSignals.map((s, i) => (
+                    <tr key={i}><td>{s.ts.slice(0, 16)}</td><td>{s.ts.slice(0, 10)} {orderAt(s.ts)}</td>
+                      <td className={s.side === "BUY" ? "pos" : "neg"}>{s.side === "BUY" ? "bounce - BUY" : "pullback - SELL"}</td>
+                      <td>{fmt(s.close, 2)}</td><td>{s.mfi}</td><td>{s.extreme}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table>
+                <thead><tr><th>Candle (starts)</th><th>Order time (candle closes)</th><th>Cross</th><th>Bar close</th><th>MACD</th><th>Signal</th></tr></thead>
+                <tbody>
+                  {recentSignals.map((s, i) => (
+                    <tr key={i}><td>{s.ts.slice(0, 16)}</td><td>{s.ts.slice(0, 10)} {orderAt(s.ts)}</td>
+                      <td className={s.side === "BUY" ? "pos" : "neg"}>{s.side === "BUY" ? "bullish - BUY" : "bearish - SELL"}</td>
+                      <td>{fmt(s.close, 2)}</td><td>{s.macd}</td><td>{s.signal}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </>
         )}
         {data && data.trades && data.trades.length > 0 && (
           <>
             <p className="section-label">Trades taken in {symbol}</p>
             <table>
-              <thead><tr><th>Strategy</th><th>Side</th><th>Qty</th><th>Entry</th><th>Exit</th><th>Reason</th><th>Net P&L</th></tr></thead>
+              <thead><tr><th>Strategy</th><th>Side</th><th>Qty</th><th>Entry</th><th>Exit</th><th>Reason</th><th>Net P&L</th><th title="net P&L / initial risk">R</th></tr></thead>
               <tbody>
                 {data.trades.map((t, i) => (
                   <tr key={i}><td>{t.strategy_id}</td><td>{t.side}</td><td>{t.qty}</td>
                     <td>{(t.entry_ts || "").slice(0, 16).replace("T", " ")} @ {t.entry_price}</td>
                     <td>{(t.exit_ts || "").slice(0, 16).replace("T", " ")} @ {t.exit_price}</td>
-                    <td>{t.exit_reason}</td><td className={t.pnl_net >= 0 ? "pos" : "neg"}>{t.pnl_net?.toFixed(0)}</td></tr>
+                    <td>{t.exit_reason}</td><td className={t.pnl_net >= 0 ? "pos" : "neg"}>{t.pnl_net?.toFixed(0)}</td>
+                    <td className={t.r_multiple >= 0 ? "pos" : "neg"}>{t.r_multiple != null ? `${t.r_multiple.toFixed(2)}R` : "-"}</td></tr>
                 ))}
               </tbody>
             </table>

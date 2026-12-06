@@ -1,0 +1,31 @@
+# "Sys5" (mflow) system: MFI reversal on 15m candles only - no multi-timeframe prediction. BUY once MFI
+# bounces off its running minimum (after diving below 20) by more than its own recent bar-to-bar volatility
+# - the reversal AT the trough, not the slower recross back above 20. SELL the mirror image at 80: once MFI
+# pulls back off its running maximum by more than that same tolerance. See
+# backend/strategies/intraday/mfi_bounce.py (ported from the validated scripts/backtest_new_strategies.py
+# ::simulate_mfi_bounce - see data/research/mtf_backtest_v2 for the backtest).
+extends: settings.yaml
+
+instance:
+  name: "Sys5 (MFI bounce)"
+  label: "SYS5"                     # prefix of every Telegram message from this system
+  port: 8771
+  feed_group: mflow                 # its own Angel websocket (feed.hubs in settings.yaml)
+  live_enabled: false                # paper trading only
+  auto_start: true
+  warmer_delay_seconds: 160         # chart-history warmer starts this long after the dashboard (the three systems must not hit Angel together)
+  # (no `follow` since 2026-11-29: the Baseline now trades only its stock box, so Sys5 trades the whole universe on its own, as before)
+  links:
+    - {key: main, name: "MACD Baseline (15m)", url: "http://127.0.0.1:8766/", exe: all3systems.exe, script: scripts/both_systems.py, args: ["--only", "macd_baseline"]}
+    - {key: sys3_exit4tf, name: "Sys3: native entry, exit 1/3/5/10m", url: "http://127.0.0.1:8769/", exe: all3systems.exe, script: scripts/both_systems.py, args: ["--only", "sys3_exit4tf"]}
+  history_peers: [settings.yaml, settings_sys3_exit4tf.yaml]
+
+paths:
+  live_data: data_sys5_mfi_bounce    # own algo.db, state, history cache and candles - nothing is shared with the other systems
+  logs: logs_sys5_mfi_bounce
+
+trading:
+  stock_box_only: false              # Sys5 is NOT box-driven (the user asked for the box on the Baseline and Sys3 only): whole universe unless its box has stocks
+  intraday_timeframe: 15m
+  strategy_ids: [mfi_bounce]         # only this strategy runs on this instance (the default pool is macd_only)
+  research_dir: macd_tolerance_data_sys5_mfi_bounce

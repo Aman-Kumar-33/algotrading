@@ -15,10 +15,10 @@ function toChartTime(ts) {
 
 const VISIBLE_BARS = { "1m": 150, "5m": 150, "15m": 130, "30m": 130, "1h": 120, "1d": 120 };
 
-// Price on top, MACD(12,26,9) underneath. BUY/SELL arrows sit on the bar where the MACD line crosses its
-// signal line (the bar whose CLOSE completes the cross) - the same bars the strategy fires on. IN/OUT dots
-// are the trades the system actually took.
-export default function StockChart({ candles, macd = [], signals = [], trades = [], timeframe = "15m", height = 560 }) {
+// Price on top, the system's own indicator underneath: MACD(12,26,9) for the MACD systems, the Money Flow Index (with its 20/80
+// levels) for the mflow system - which has no MACD rule, so none is drawn. BUY/SELL arrows sit on the bar whose CLOSE completes
+// the rule - the same bars the strategy fires on. IN/OUT dots are the trades the system actually took.
+export default function StockChart({ candles, indicator = "macd", macd = [], mfi = [], levels = null, signals = [], trades = [], timeframe = "15m", height = 560 }) {
   const containerRef = useRef(null);
   const tooltipRef = useRef(null);
   const chartRef = useRef(null);
@@ -38,17 +38,28 @@ export default function StockChart({ candles, macd = [], signals = [], trades = 
     const price = chart.addSeries(CandlestickSeries, {
       upColor: green, downColor: red, borderVisible: false, wickUpColor: green, wickDownColor: red,
     }, 0);
-    const hist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, 1);
-    const macdLine = chart.addSeries(LineSeries, { color: "#4f8cff", lineWidth: 2, priceLineVisible: false, title: "MACD" }, 1);
-    const signalLine = chart.addSeries(LineSeries, { color: "#ffb020", lineWidth: 2, priceLineVisible: false, title: "signal" }, 1);
+    let hist = null, macdLine = null, signalLine = null, mfiLine = null;
+    if (indicator === "mfi") {
+      mfiLine = chart.addSeries(LineSeries, {
+        color: "#9085e9", lineWidth: 2, priceLineVisible: false, title: "MFI(14)",
+        autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+      }, 1);
+      for (const [price, title] of [[levels?.oversold ?? 20, "oversold"], [levels?.overbought ?? 80, "overbought"]]) {
+        mfiLine.createPriceLine({ price, color: price < 50 ? green : red, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title });
+      }
+    } else {
+      hist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, 1);
+      macdLine = chart.addSeries(LineSeries, { color: "#4f8cff", lineWidth: 2, priceLineVisible: false, title: "MACD" }, 1);
+      signalLine = chart.addSeries(LineSeries, { color: "#ffb020", lineWidth: 2, priceLineVisible: false, title: "signal" }, 1);
+    }
     try { chart.panes()[1].setStretchFactor(0.45); } catch { /* older API - default split is fine */ }
-    chartRef.current = { chart, price, hist, macdLine, signalLine };
+    chartRef.current = { chart, price, hist, macdLine, signalLine, mfiLine };
 
     const onResize = () => chart.applyOptions({ width: containerRef.current.clientWidth });
     onResize();
     window.addEventListener("resize", onResize);
     return () => { window.removeEventListener("resize", onResize); chart.remove(); chartRef.current = null; };
-  }, [height]);
+  }, [height, indicator]);
 
   useEffect(() => {
     const ref = chartRef.current;
@@ -57,10 +68,14 @@ export default function StockChart({ candles, macd = [], signals = [], trades = 
     const red = cssVar("--red") || "#ff5c5c";
     const bars = candles.map((c) => ({ time: toChartTime(c.ts), open: c.open, high: c.high, low: c.low, close: c.close }));
     ref.price.setData(bars);
-    ref.hist.setData(macd.map((m) => ({ time: toChartTime(m.ts), value: m.hist,
-                                        color: m.hist >= 0 ? `${green}99` : `${red}99` })));
-    ref.macdLine.setData(macd.map((m) => ({ time: toChartTime(m.ts), value: m.macd })));
-    ref.signalLine.setData(macd.map((m) => ({ time: toChartTime(m.ts), value: m.signal })));
+    if (indicator === "mfi") {
+      ref.mfiLine.setData(mfi.map((m) => ({ time: toChartTime(m.ts), value: m.mfi })));
+    } else {
+      ref.hist.setData(macd.map((m) => ({ time: toChartTime(m.ts), value: m.hist,
+                                          color: m.hist >= 0 ? `${green}99` : `${red}99` })));
+      ref.macdLine.setData(macd.map((m) => ({ time: toChartTime(m.ts), value: m.macd })));
+      ref.signalLine.setData(macd.map((m) => ({ time: toChartTime(m.ts), value: m.signal })));
+    }
 
     // a trade at exactly a bar boundary was executed at that bar's CLOSE (= the next bar's start), so it
     // belongs to the bar that just ended; a tick-time exit inside a bar belongs to the bar containing it.
@@ -79,8 +94,11 @@ export default function StockChart({ candles, macd = [], signals = [], trades = 
       const buy = s.side === "BUY";
       markers.push({ time, position: buy ? "belowBar" : "aboveBar", color: buy ? green : red,
                     shape: buy ? "arrowUp" : "arrowDown", text: buy ? "BUY" : "SELL" });
-      details[`sig-${time}`] = `MACD ${buy ? "bullish" : "bearish"} cross on the candle starting ${s.ts.slice(11, 16)} - the order goes out when it closes, ` +
-                               `at ${fmt(s.close, 2)}; MACD ${s.macd} ${buy ? ">" : "<"} signal ${s.signal}`;
+      details[`sig-${time}`] = indicator === "mfi"
+        ? `MFI ${buy ? `bounced off its ${fmt(s.extreme, 1)} trough` : `pulled back off its ${fmt(s.extreme, 1)} peak`} on the candle starting ${s.ts.slice(11, 16)} ` +
+          `(MFI now ${s.mfi}, close ${fmt(s.close, 2)}) - the order goes out at the next candle's open`
+        : `MACD ${buy ? "bullish" : "bearish"} cross on the candle starting ${s.ts.slice(11, 16)} - the order goes out when it closes, ` +
+          `at ${fmt(s.close, 2)}; MACD ${s.macd} ${buy ? ">" : "<"} signal ${s.signal}`;
     }
     for (const t of trades) {
       if (t.entry_ts) {
@@ -109,21 +127,36 @@ export default function StockChart({ candles, macd = [], signals = [], trades = 
     };
     ref.chart.subscribeClick(handleClick);
 
+    // frame the latest bars only when the chart is new (first data, other timeframe / indicator) - a refresh that adds a bar must not
+    // throw away the zoom and pan the user has set
     const n = bars.length;
-    const visible = Math.min(n, VISIBLE_BARS[timeframe] ?? 130);
-    ref.chart.timeScale().setVisibleLogicalRange({ from: n - visible, to: n + 3 });
+    const frameKey = `${timeframe}|${indicator}|${height}`;
+    if (ref.framed !== frameKey) {
+      const visible = Math.min(n, VISIBLE_BARS[timeframe] ?? 130);
+      ref.chart.timeScale().setVisibleLogicalRange({ from: n - visible, to: n + 3 });
+      ref.framed = frameKey;
+    }
     return () => { ref.chart.unsubscribeClick(handleClick); markersApi.detach(); };
-  }, [candles, macd, signals, trades, timeframe]);
+  }, [candles, macd, mfi, indicator, signals, trades, timeframe]);
 
   return (
     <div className="chart-area" style={{ position: "relative" }}>
       <div ref={containerRef} />
       <div ref={tooltipRef} className="chart-tooltip" style={{ display: "none" }} />
       <div className="chart-legend">
-        <span className="legend-item"><span className="dot" style={{ background: "var(--green)" }} />BUY = MACD crosses above signal</span>
-        <span className="legend-item"><span className="dot" style={{ background: "var(--red)" }} />SELL = MACD crosses below signal</span>
+        {indicator === "mfi" ? (
+          <>
+            <span className="legend-item"><span className="dot" style={{ background: "var(--green)" }} />BUY = MFI bounces off an oversold (&lt;20) trough</span>
+            <span className="legend-item"><span className="dot" style={{ background: "var(--red)" }} />SELL = MFI pulls back off an overbought (&gt;80) peak</span>
+          </>
+        ) : (
+          <>
+            <span className="legend-item"><span className="dot" style={{ background: "var(--green)" }} />BUY = MACD crosses above signal</span>
+            <span className="legend-item"><span className="dot" style={{ background: "var(--red)" }} />SELL = MACD crosses below signal</span>
+          </>
+        )}
         <span className="legend-item"><span className="dot" style={{ background: "#4f8cff" }} />IN / OUT = fills taken</span>
-        <span className="hint">times are IST; a candle is labelled with its start, and an order is placed when it closes - so a cross on the 12:50 candle (5m) is bought at 12:55:00, and the trade tables show 12:55 - click a marker for details - drag to pan, scroll to zoom</span>
+        <span className="hint">times are IST; a candle is labelled with its start, and the system acts when the signal candle closes - click a marker for details - drag to pan, scroll to zoom</span>
       </div>
     </div>
   );

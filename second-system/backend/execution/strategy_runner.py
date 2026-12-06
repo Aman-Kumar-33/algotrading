@@ -35,11 +35,37 @@ Series continuity: a symbol is only evaluated once its warm-up history has been 
 (`set_history`). The 15:15-15:30 closing bar is part of the series (broker charts have it, and MACD
 depends on every bar) but nothing can be traded after 15:30, so a signal on that bar is carried over and
 executed on the first tick of the next session.
+
+Signal mode "mtf_confirmed" (the MTF-D / MTF-E subsystems): entry and/or exit on `mtf_decision_tf` (15m) is
+predicted from faster timeframes instead of (entry) or in addition to (exit) the native crossover - the
+theory being that the native 15m cross lags price by up to a whole 15m bar, and a stock that is about to
+cross on every faster timeframe is already showing the same move before the 15m bar catches up. Every
+timeframe in `mtf_entry_tfs`/`mtf_exit_tfs` only updates a per-symbol "MACD above its signal on this
+timeframe's last closed bar" flag (`_fast_bull`) as its own bars close; the decision itself is only made on
+`mtf_decision_tf`'s own closed bar, by ANDing those flags and firing only on the bar the AND-state flips
+(edge-triggered - a steady state must never re-fire). `mtf_entry_tfs=None` means entry stays the native 15m
+crossover (MTF-E: predicted exit only); `mtf_exit_tfs` is always required. See `_mtf_candle`.
+
+`mtf_exit_rule` picks how the exit reads those flags: "any_not_bullish" (the original: sell the bar the AND-state
+stops being all-bullish, edge-triggered, no native exit) or "all_bearish_or_native" (Sys3 as specified: while a long
+is held, sell on a closed 15m bar as soon as EVERY exit timeframe is bearish - forced, before the 15m MACD has turned -
+or the 15m MACD itself is below its signal line; checked on every closed 15m bar, never on the bar that bought it).
+`mtf_exit_instant` (only with "all_bearish_or_native"; default off) moves the FORCED half of that exit off the 15m bar: it is also
+checked each time ANY exit timeframe closes a bar, so the stock is sold the minute the last of 1m/3m/5m/10m turns bearish instead of at
+the next 15m close. Only bars closing between the open and 15:15, never on the bar that bought it, and a timeframe with no closed bar
+yet today never counts as bearish. The native 15m exit and the entry are untouched.
+"all_bearish" is the same forced exit WITHOUT the native half: the 15m MACD turning below its signal line never sells; a long is only
+sold when every exit timeframe is bearish (checked on each fast bar close with `mtf_exit_instant`, and on every closed 15m bar).
+
+`armed` (a callable, default always-armed) is the manual-start gate: while it returns False the system is connected, has its history and
+builds bars/signals, but places NO order (entries and exits are recorded as skipped); a closing-bar signal carried to the open waits (up to
+STANDBY_CARRY_UNTIL) for the user's Start instead of being dropped. Manual force-exits from the dashboard are not affected.
 """
 from __future__ import annotations
 
 import json
 import logging
+import time as time_mod
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -68,6 +94,10 @@ MIN_BARS_TO_RUN = 60
 SESSION_OPEN, SESSION_CLOSE = time(9, 15), time(15, 30)
 CLOSING_BAR_START = time(15, 15)   # the short 15:15-15:30 bar - complete only when the market has shut
 STATE_EXIT_IDS = {"macd_only"}     # strategies whose open longs also exit while MACD < signal
+MTF_EXIT_RULES = ("any_not_bullish", "all_bearish_or_native", "all_bearish")
+FORCED_EXIT_RULES = ("all_bearish_or_native", "all_bearish")     # rules with the forced (all exit timeframes bearish) exit
+STANDBY_CARRY_UNTIL = time(9, 20)   # a closing-bar signal carried to the open still waits for Start until this time, then is dropped
+INSTANT_EXIT_LAST = time(15, 15)   # an instant exit is judged on fast bars closing up to here; the closing 15:15 bar is left to the 15m path
 BAR_COLUMNS = ["ts", "open", "high", "low", "close", "volume"]
 
 SignalSink = Callable[[Signal, str, str | None], None]   # (signal, status, reject_reason)
@@ -108,8 +138,17 @@ class SimpleRunner:
                  recorder: MacdRecorder | None = None, square_off_time: time | None = None,
                  signal_mode: str = "bar_close", tolerance: float = 0.0, tolerance_atr: float = 0.0,
                  hold_seconds: float = 0.0, trade_start: time | None = None, stop_loss_pct: float | None = None,
-                 unlimited_cash: bool = False):
+                 unlimited_cash: bool = False, mtf_entry_tfs: list[str] | None = None,
+                 mtf_exit_tfs: list[str] | None = None, mtf_decision_tf: str | None = None,
+                 mtf_strategy_id: str = "mtf", mtf_exit_rule: str = "any_not_bullish", mtf_exit_instant: bool = False,
+                 armed: Callable[[], bool] | None = None):
+        if mtf_exit_rule not in MTF_EXIT_RULES:
+            raise ValueError(f"mtf_exit_rule must be one of {MTF_EXIT_RULES}, got {mtf_exit_rule!r}")
+        if mtf_exit_instant and mtf_exit_rule not in FORCED_EXIT_RULES:
+            raise ValueError(f"mtf_exit_instant needs mtf_exit_rule: one of {FORCED_EXIT_RULES}")
         self.bus = bus
+        self._armed = armed                    # None = always armed; otherwise False = standby (no order is placed)
+        self._armed_value, self._armed_at = False, float("-inf")
         self.unlimited_cash = unlimited_cash  # True: cash never limits a buy; `capital` is then only the yardstick of the trade size
         # "bar_close" (main system) | "candle_confirmed" (5 minute system: closed candles, tolerance on the entry only) |
         # "live" (tick-driven, kept for research)
@@ -123,6 +162,16 @@ class SimpleRunner:
         self.hold_seconds = float(hold_seconds)    # live mode: the cross must last this long before it is acted on
         self._pending: dict[str, tuple[Side, datetime]] = {}   # symbol -> (side, since when the cross has held)
         self._sell_retry_at: dict[str, datetime] = {}
+        # "mtf_confirmed" mode only - see the module docstring and `_mtf_candle`.
+        self.mtf_entry_tfs = list(mtf_entry_tfs) if mtf_entry_tfs else None
+        self.mtf_exit_tfs = list(mtf_exit_tfs) if mtf_exit_tfs else None
+        self.mtf_decision_tf = mtf_decision_tf
+        self.mtf_strategy_id = mtf_strategy_id
+        self.mtf_exit_rule = mtf_exit_rule
+        self.mtf_exit_instant = bool(mtf_exit_instant)
+        self._fast_bull: dict[tuple[str, str], bool] = {}   # (symbol, timeframe) -> MACD above signal on its last closed bar
+        self._mtf_entry_state: dict[str, bool | None] = {}   # symbol -> all mtf_entry_tfs bullish, as of the last decision bar
+        self._mtf_exit_state: dict[str, bool | None] = {}    # symbol -> all mtf_exit_tfs bullish, as of the last decision bar
         # Intraday-only mode: set to the square-off time and every position is closed then (OrderManager), so no BUY is
         # taken at/after it and a BUY from the 15:15 closing bar is dropped instead of carried to the next morning.
         self.square_off_time = square_off_time
@@ -176,6 +225,21 @@ class SimpleRunner:
     def _is_tracked(self, symbol: str) -> bool:
         return self._is_watched(symbol) or self.order_manager.has_position(symbol)
 
+    def is_armed(self) -> bool:
+        """False while the system waits for the user's Start: it watches and records, but places no order."""
+        if self._armed is None:
+            return True
+        now = time_mod.monotonic()
+        if now - self._armed_at < 1.0:                  # the state is a small file: read it at most once a second, never once per tick
+            return self._armed_value
+        try:
+            value = bool(self._armed())
+        except Exception:  # noqa: BLE001 - an unreadable state file must not leave the system silently trading
+            log.exception("could not read the armed state - treated as standby")
+            value = False
+        self._armed_value, self._armed_at = value, now
+        return value
+
     # ------------------------------------------------------------------ events
     async def on_session(self, ev: SessionEvent) -> None:
         if ev.state == SessionState.OPEN and ev.trading_date:
@@ -190,6 +254,8 @@ class SimpleRunner:
             await self._live_tick(tick)
         pending = self._deferred.get(tick.symbol)
         if pending is not None and _in_session(tick.ts) and tick.ts.date() > pending[1]:
+            if not self.is_armed() and tick.ts.time() < STANDBY_CARRY_UNTIL:
+                return                       # standby: the carried closing-bar signal waits for Start (checked again on the next tick)
             del self._deferred[tick.symbol]
             self._save_deferred()
             ctx = self._deferred_ctx.pop(tick.symbol, None)
@@ -237,6 +303,11 @@ class SimpleRunner:
         if self.signal_mode == "live":
             # signals come from the ticks (_live_tick); a closed bar only refreshes the base the next candle starts from
             self._set_live(candle.symbol, feat)
+            if self.recorder is not None and self._is_watched(candle.symbol):
+                self._record_bar(candle.symbol, feat, "live", candle)
+            return
+        if self.signal_mode == "mtf_confirmed":
+            await self._mtf_candle(candle, tf, feat, macd_state, ctx)
             if self.recorder is not None and self._is_watched(candle.symbol):
                 self._record_bar(candle.symbol, feat, "live", candle)
             return
@@ -289,6 +360,109 @@ class SimpleRunner:
                       strategy_version=strat.version, ts=feat["ts"].iloc[-1], timeframe=candle.timeframe, entry=entry,
                       reason=f"MACD bullish cross confirmed on the closed bar (macd {macd:.4f} > signal {sig:.4f}, "
                              f"gap {macd - sig:+.4f} > tolerance {tol:.3f}; the lines were at/below each other before)")
+
+    async def _mtf_candle(self, candle: Candle, tf: str, feat: pd.DataFrame, macd_state: dict,
+                          ctx: sizing.SizeContext) -> None:
+        """"mtf_confirmed" mode. Every timeframe in `mtf_entry_tfs`/`mtf_exit_tfs` only updates this symbol's
+        bullish/bearish state here (`_fast_bull`) as its own bars close - the entry/exit decision is only made
+        on `mtf_decision_tf`'s own closed bar, by ANDing the configured timeframes' states and firing only on
+        the bar the AND-state flips (edge-triggered, same as the backtest's `bull_all[i] and not bull_all[i-1]`
+        - a level check would re-fire every bar the state holds). A `None` state (a timeframe hasn't closed a
+        bar yet this run, e.g. just after a restart) never counts as agreement either way, and is never
+        coerced to False - that would read as a real flip the next time it resolves."""
+        sym = candle.symbol
+        macd, sig = macd_state["macd"], macd_state["signal"]
+        if macd is None or sig is None:
+            return
+        self._fast_bull[(sym, tf)] = macd > sig
+        if self.mtf_exit_instant and tf in (self.mtf_exit_tfs or []):
+            if await self._instant_exit(candle, tf, feat, ctx):
+                return
+        if tf != self.mtf_decision_tf:
+            return
+
+        def all_bullish(tfs: list[str]) -> bool | None:
+            states = [self._fast_bull.get((sym, t)) for t in tfs]
+            return None if any(s is None for s in states) else all(states)
+
+        entry = float(candle.close)
+        atr = _f(feat["atr_14"].iloc[-1])
+        buy_stop = entry * (1 - self.stop_loss_pct) if self.stop_loss_pct else entry - 10 * (atr if atr else entry * 0.02)
+        sell_stop = entry + 10 * (atr if atr else entry * 0.02)
+
+        if self.mtf_exit_rule in FORCED_EXIT_RULES:
+            # Checked FIRST, before any buy on this bar: a position bought on this very bar does not exist yet, so it is only judged from the
+            # next closed 15m bar on, and a bar that sells never buys the same stock again. Level check - while held, every bar is judged.
+            if self.order_manager.has_position(sym, self.mtf_strategy_id):
+                fast = [self._fast_bull.get((sym, t)) for t in (self.mtf_exit_tfs or [])]
+                forced = bool(fast) and all(s is False for s in fast)        # a timeframe with no closed bar yet (None) never counts as bearish
+                native = self.mtf_exit_rule == "all_bearish_or_native" and macd < sig      # "all_bearish": the 15m MACD never sells on its own
+                if forced or native:
+                    why = ("MTF forced exit: " + "+".join(self.mtf_exit_tfs or []) + f" all MACD-bearish (15m MACD {macd:.4f} vs signal {sig:.4f})"
+                           if forced and not native else f"native 15m exit: MACD {macd:.4f} below signal {sig:.4f}")
+                    await self._act(sym, Signal(
+                        symbol=sym, side=Side.SELL, horizon=Horizon.INTRADAY, stop_loss=sell_stop,
+                        strategy_id=self.mtf_strategy_id, strategy_version="v1", ts=feat["ts"].iloc[-1],
+                        timeframe=tf, entry=entry, reason=why), candle.end, candle.close, ctx=ctx)
+                    return
+
+        if self.mtf_entry_tfs is not None:
+            now_entry = all_bullish(self.mtf_entry_tfs)
+            prev_entry = self._mtf_entry_state.get(sym)
+            self._mtf_entry_state[sym] = now_entry
+            if now_entry and prev_entry is False:
+                await self._act(sym, Signal(
+                    symbol=sym, side=Side.BUY, horizon=Horizon.INTRADAY, stop_loss=buy_stop,
+                    strategy_id=self.mtf_strategy_id, strategy_version="v1", ts=feat["ts"].iloc[-1],
+                    timeframe=tf, entry=entry,
+                    reason=f"MTF predicted entry: {'+'.join(self.mtf_entry_tfs)} all MACD-bullish"),
+                    candle.end, candle.close, ctx=ctx)
+        elif len(feat) > 1:
+            pm, ps = feat["macd"].iloc[-2], feat["macd_signal"].iloc[-2]
+            if pd.notna(pm) and pd.notna(ps) and pm <= ps and macd > sig:
+                await self._act(sym, Signal(
+                    symbol=sym, side=Side.BUY, horizon=Horizon.INTRADAY, stop_loss=buy_stop,
+                    strategy_id=self.mtf_strategy_id, strategy_version="v1", ts=feat["ts"].iloc[-1],
+                    timeframe=tf, entry=entry,
+                    reason=f"MACD bullish cross (macd {macd:.4f} > signal {sig:.4f}) - native entry, predicted exit"),
+                    candle.end, candle.close, ctx=ctx)
+
+        if self.mtf_exit_rule != "any_not_bullish":
+            return
+        now_exit = all_bullish(self.mtf_exit_tfs or [])
+        prev_exit = self._mtf_exit_state.get(sym)
+        self._mtf_exit_state[sym] = now_exit
+        if now_exit is False and prev_exit is True:
+            await self._act(sym, Signal(
+                symbol=sym, side=Side.SELL, horizon=Horizon.INTRADAY, stop_loss=sell_stop,
+                strategy_id=self.mtf_strategy_id, strategy_version="v1", ts=feat["ts"].iloc[-1],
+                timeframe=tf, entry=entry,
+                reason=f"MTF predicted exit: {'+'.join(self.mtf_exit_tfs or [])} no longer all MACD-bullish"),
+                candle.end, candle.close, ctx=ctx)
+
+    async def _instant_exit(self, candle: Candle, tf: str, feat: pd.DataFrame, ctx: sizing.SizeContext) -> bool:
+        """Sys3's FORCED exit without waiting for the 15m bar: called each time an exit timeframe closes a bar (its flag is already updated).
+        Sells a held long the moment every exit timeframe is bearish. Returns True when it sold. Same price/time as the bar that completed the
+        all-bearish state, so it never waits for the 15m close. Skipped: after 15:15 (that bar and the closing auction are the 15m path's),
+        a position opened at or after this bar's close (a fast bar closing at the instant of the 15m buy cannot judge it), and any
+        timeframe that has no closed bar yet (None is never bearish)."""
+        sym = candle.symbol
+        if candle.end.time() > INSTANT_EXIT_LAST:
+            return False
+        pos = next((p for p in self.order_manager.open_positions if p.symbol == sym and p.strategy_id == self.mtf_strategy_id), None)
+        if pos is None or pos.opened_at.replace(tzinfo=None) >= candle.end.replace(tzinfo=None):
+            return False
+        if not all(self._fast_bull.get((sym, t)) is False for t in (self.mtf_exit_tfs or [])):
+            return False
+        last = feat.iloc[-1]
+        entry = float(candle.close)
+        atr = _f(last["atr_14"])
+        await self._act(sym, Signal(
+            symbol=sym, side=Side.SELL, horizon=Horizon.INTRADAY, stop_loss=entry + 10 * (atr if atr else entry * 0.02),
+            strategy_id=self.mtf_strategy_id, strategy_version="v1", ts=feat["ts"].iloc[-1], timeframe=tf, entry=entry,
+            reason="MTF instant forced exit: " + "+".join(self.mtf_exit_tfs or []) + f" all MACD-bearish the moment the {tf} bar closed "
+                   f"at {candle.end:%H:%M} (not waiting for the 15m close)"), candle.end, candle.close, ctx=ctx)
+        return True
 
     async def catch_up_entries(self, symbols, now: datetime) -> None:
         """A stock that is put on the list (auto mode picks before the open; a late restart or an edited list
@@ -459,6 +633,8 @@ class SimpleRunner:
             return
         if not self.order_manager.has_position(candle.symbol, strategy_id):
             return
+        if not self.is_armed():
+            return                           # standby: no order (the exit is judged again on the next bar once Start is pressed)
         closed = await self.order_manager.close_on_signal(candle.symbol, Side.SELL, candle.end, strategy_id=strategy_id)
         if closed:
             log.info("long closed - MACD is below its signal line (catch-up exit, no fresh cross this bar)",
@@ -471,6 +647,10 @@ class SimpleRunner:
     async def _act(self, symbol: str, sig: Signal, now: datetime, price: float, note: str = "",
                    ctx: sizing.SizeContext | None = None) -> None:
         has_position = self.order_manager.has_position(symbol, sig.strategy_id)
+        if not self.is_armed():
+            self._finish(sig, "REJECTED", "standby - Start has not been pressed",
+                         "SKIPPED - standby: the system is connected and watching but trading has not been started (press Start on the dashboard)")
+            return
         if sig.side == Side.SELL:
             if not has_position:
                 self._finish(sig, "REJECTED", "SELL ignored - no open long (strategy is long/flat, never shorts)",

@@ -1,37 +1,59 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { api } from "./api.js";
 import Overview from "./pages/Overview.jsx";
-import Strategies from "./pages/Strategies.jsx";
-import TradingSession from "./pages/TradingSession.jsx";
-import Backtesting from "./pages/Backtesting.jsx";
-import History from "./pages/History.jsx";
-import Logs from "./pages/Logs.jsx";
 import { CircularGauge } from "./components/charts.jsx";
-import StockDetailModal from "./components/StockDetailModal.jsx";
+
+// Everything except the first page (Overview) is its own chunk, and all of them are fetched in the background right after the first paint,
+// so the first screen is small and a tab / chart opens instantly instead of waiting for the download.
+const loaders = {
+  strategies: () => import("./pages/Strategies.jsx"),
+  paper: () => import("./pages/TradingSession.jsx"),
+  history: () => import("./pages/History.jsx"),
+  stocks: () => import("./pages/Stocks.jsx"),
+  backtesting: () => import("./pages/Backtesting.jsx"),
+  modal: () => import("./components/StockDetailModal.jsx"),
+};
+const History = lazy(loaders.history);
+const Strategies = lazy(loaders.strategies);
+const Stocks = lazy(loaders.stocks);
+const TradingSession = lazy(loaders.paper);
+const Backtesting = lazy(loaders.backtesting);
+const StockDetailModal = lazy(loaders.modal);
 
 const TABS = [
   ["overview", "Overview"],
   ["history", "History"],
   ["strategies", "Strategy Vault"],
+  ["stocks", "Stocks"],
   ["paper", "Paper Trading"],
   ["live", "Live Trading"],
   ["backtesting", "Backtesting"],
-  ["logs", "Logs"],
 ];
 
-// The "5 minute" system is a separate server on its own port with its own database: its own Overview (paper only),
-// trading page, history and logs. Nothing of it appears in the main system's Overview.
+// Sys3 and Sys5 are separate servers on their own ports with their own database: their own Overview (paper only), trading page and
+// history - and the same fleet-wide Strategy Vault and Stocks pages as the baseline.
 const FOLLOWER_TABS = [
   ["overview", "Overview"],
   ["paper", "Paper Trading"],
   ["history", "History"],
-  ["logs", "Logs"],
+  ["strategies", "Strategy Vault"],
+  ["stocks", "Stocks"],
 ];
+
+// Which system this page belongs to is remembered per browser origin (= per port = per system), so the very first paint already carries the
+// right name and tab set instead of flashing a blank "Algo System" until /api/status answers.
+const CACHE_KEY = "algo.instance";
+function cachedInstance() {
+  try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "null"); } catch { return null; }
+}
+function cacheInstance(inst) {
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ name: inst.name, key: inst.key, label: inst.label, follows: !!inst.follows })); } catch { /* private mode */ }
+}
 
 export default function App() {
   const [tab, setTab] = useState("overview");
   const [config, setConfig] = useState(null);   // /api/status config: timeframe, limits, which system this is
-  const inst = config?.instance;
+  const inst = config?.instance || cachedInstance();
   const isFollower = !!inst?.follows;
   const tabs = isFollower ? FOLLOWER_TABS : TABS;
   const [marketStatus, setMarketStatus] = useState(null);
@@ -48,26 +70,31 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    api("/api/status").then((d) => setConfig(d.config)).catch(() => {});
+    api("/api/status").then((d) => { setConfig(d.config); if (d.config?.instance) cacheInstance(d.config.instance); }).catch(() => {});
+    // warm every other page and the chart in the background once the first screen is up
+    const t = setTimeout(() => Object.values(loaders).forEach((load) => load().catch(() => {})), 400);
+    return () => clearTimeout(t);
   }, []);
 
   useEffect(() => {
-    document.title = inst?.name ? `Algo System - ${inst.name}` : "Algo System";
-  }, [isFollower, inst?.name]);
+    document.title = inst?.name ? `${inst.name} - Algo System` : "Algo System";
+  }, [inst?.name]);
 
   useEffect(() => {
-    if (config === null) return undefined;
     let alive = true;
     const load = () => api("/api/overview").then((d) => alive && setOverview(d)).catch(() => {});
     load();
     const id = setInterval(load, 5000);
     return () => { alive = false; clearInterval(id); };
-  }, [config === null]);
+  }, []);
+
+  const pageName = (tabs.find(([key]) => key === tab) || [])[1] || "";
 
   return (
     <>
-      <header className="topbar">
-        <h1>Algo System{inst?.name ? ` - ${inst.name}` : ""}</h1>
+      <header className={`topbar sys-${inst?.key || "none"}`}>
+        <h1>Algo System</h1>
+        {inst?.name && <span className="sys-badge" title="the system this window shows">{inst.label ? `${inst.label} · ` : ""}{inst.name}</span>}
         {marketStatus && <span className={`market-badge ${marketStatus.is_open ? "open" : "closed"}`}>{marketStatus.state}</span>}
       </header>
       <div className="shell">
@@ -75,7 +102,7 @@ export default function App() {
           {tabs.map(([key, label]) => (
             <button key={key} className={`sidebar-btn ${tab === key ? "active" : ""}`} onClick={() => setTab(key)}>{label}</button>
           ))}
-          {(inst?.links || []).map((l) => (
+          {(inst?.links || config?.instance?.links || []).map((l) => (
             <a key={l.url} className="sidebar-btn" href={l.key ? `/open/${l.key}` : l.url} target="_blank" rel="noreferrer"
                style={{ textDecoration: "none", display: "block" }}>{l.name} &#8599;</a>
           ))}
@@ -87,16 +114,23 @@ export default function App() {
           )}
         </aside>
         <main className="main-content">
-          {tab === "overview" && <Overview overview={overview} onSelectSymbol={onSelectSymbol} paperOnly={isFollower} />}
-          {tab === "history" && <History onSelectSymbol={onSelectSymbol} />}
-          {tab === "strategies" && <Strategies />}
-          {tab === "paper" && <TradingSession mode="paper" marketStatus={marketStatus} onSelectSymbol={onSelectSymbol} />}
-          {tab === "live" && !isFollower && <TradingSession mode="live" marketStatus={marketStatus} onSelectSymbol={onSelectSymbol} />}
-          {tab === "backtesting" && <Backtesting />}
-          {tab === "logs" && <Logs />}
+          {inst?.name && <div className={`sys-strip sys-${inst.key || "none"}`}><b>{inst.name}</b><span>{pageName}</span></div>}
+          <Suspense fallback={<p className="hint">loading...</p>}>
+            {tab === "overview" && <Overview overview={overview} onSelectSymbol={onSelectSymbol} paperOnly={isFollower} />}
+            {tab === "history" && <History onSelectSymbol={onSelectSymbol} />}
+            {tab === "strategies" && <Strategies ownKey={inst?.key} />}
+            {tab === "stocks" && <Stocks onSelectSymbol={onSelectSymbol} />}
+            {tab === "paper" && <TradingSession mode="paper" marketStatus={marketStatus} onSelectSymbol={onSelectSymbol} />}
+            {tab === "live" && !isFollower && <TradingSession mode="live" marketStatus={marketStatus} onSelectSymbol={onSelectSymbol} />}
+            {tab === "backtesting" && <Backtesting />}
+          </Suspense>
         </main>
       </div>
-      <StockDetailModal symbol={selected?.symbol} mode={selected?.mode} onClose={() => setSelected(null)} />
+      {selected && (
+        <Suspense fallback={null}>
+          <StockDetailModal symbol={selected.symbol} mode={selected.mode} systemName={inst?.name} onClose={() => setSelected(null)} />
+        </Suspense>
+      )}
     </>
   );
 }

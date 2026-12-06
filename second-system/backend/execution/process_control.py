@@ -59,12 +59,60 @@ def _is_running(pid: int) -> bool:
     return True
 
 
+# ---- manual start ("armed") ---------------------------------------------------------------------------------------------------------
+# `trading.manual_start: true` (paper): the trading process still starts by itself at `auto_start_time` (logs in to Angel, loads its history,
+# subscribes to the shared feed) but places no order until the user presses Start on the dashboard. Pressing Start writes the armed file
+# below (dated - yesterday's Start never counts); Stop removes it. Live trading is never affected: it has its own confirmation phrase.
+def manual_start(settings: Settings, mode: str = "paper") -> bool:
+    return mode == "paper" and bool(settings.section("trading").get("manual_start", False))
+
+
+def _armed_path(settings: Settings, mode: str) -> Path:
+    return settings.paths.live_data / "state" / f"trading_armed_{mode}.json"
+
+
+def _today_ist() -> str:
+    from backend.core.clock import IST
+    return datetime.now(IST).date().isoformat()
+
+
+def arm(settings: Settings, mode: str) -> dict:
+    """The user pressed Start: from now on today's signals place orders."""
+    info = {"date": _today_ist(), "armed_at": datetime.now().isoformat(timespec="seconds")}
+    path = _armed_path(settings, mode)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(info), encoding="utf-8")
+    tmp.replace(path)
+    return info
+
+
+def disarm(settings: Settings, mode: str) -> None:
+    try:
+        _armed_path(settings, mode).unlink()
+    except OSError:
+        pass
+
+
+def is_armed(settings: Settings, mode: str) -> bool:
+    """True when orders may be placed: always, unless manual start is on - then only after today's Start press."""
+    if not manual_start(settings, mode):
+        return True
+    try:
+        return json.loads(_armed_path(settings, mode).read_text(encoding="utf-8")).get("date") == _today_ist()
+    except (OSError, ValueError):
+        return False
+
+
 def status(settings: Settings, mode: str) -> dict:
     path = _state_path(settings, mode)
     if not path.exists():
-        return {"running": False}
-    info = json.loads(path.read_text(encoding="utf-8"))
-    info["running"] = _is_running(info.get("pid", -1))
+        info = {"running": False}
+    else:
+        info = json.loads(path.read_text(encoding="utf-8"))
+        info["running"] = _is_running(info.get("pid", -1))
+    info["manual_start"] = manual_start(settings, mode)
+    info["armed"] = is_armed(settings, mode)
     return info
 
 
@@ -98,7 +146,11 @@ def _python_for_scripts(settings: Settings) -> str:
     return shutil.which("python") or shutil.which("python3") or sys.executable
 
 
-def start(settings: Settings, mode: str, symbols: str | None = None) -> dict:
+def start(settings: Settings, mode: str, symbols: str | None = None, arm_now: bool = False) -> dict:
+    """Start the trading process (a no-op if it is already running). `arm_now` = the USER pressed Start: with manual start on, orders are
+    allowed from now on, whether the process was already waiting on standby or has to be launched. Automatic starts leave it False."""
+    if arm_now and manual_start(settings, mode):
+        arm(settings, mode)
     args = [_python_for_scripts(settings), str(settings.paths.root / "scripts" / "run_trading.py"), "--mode", mode]
     if mode == "live":
         args.append("--i-accept-real-money")
@@ -108,6 +160,7 @@ def start(settings: Settings, mode: str, symbols: str | None = None) -> dict:
 
 
 def stop(settings: Settings, mode: str, grace_seconds: float = 5.0) -> dict:
+    disarm(settings, mode)
     current = status(settings, mode)
     if not current.get("running"):
         return current

@@ -18,7 +18,7 @@ from backend.analytics.metrics import benchmark_daily_returns, compute_metrics
 from backend.core.clock import IST
 from backend.core.config import Settings
 from backend.data import chart_history
-from backend.strategies import ALL_STRATEGIES
+from backend.strategies import ALL_STRATEGIES, STRATEGY_BY_ID
 from backend.strategies.registry import get_status
 
 # strategy_id -> "INTRADAY" | "LONG_TERM", so a log line can be bucketed even though it only ever
@@ -109,7 +109,9 @@ def trading_config(settings: Settings) -> dict:
     return {"timeframe": trading_timeframe(settings), "capital": float(cfg.get("paper_capital", 1_000_000)),
             "min_position_pct": cfg.get("min_position_pct", 0.05), "max_position_pct": cfg.get("max_position_pct", 0.25),
             "max_open_positions": int(cfg.get("max_open_positions") or 0), "trending_count": cfg.get("trending_count", 10),
-            "whole_index": str(cfg.get("trade_universe", "")).strip().lower() in ("all", "index", "whole"),
+            "whole_index": str(cfg.get("trade_universe", "")).strip().lower() in ("all", "index", "whole") and not bool(cfg.get("stock_box_only", False)),
+            "box_only": bool(cfg.get("stock_box_only", False)),                  # trade ONLY the stocks typed into the box (empty box = nothing)
+            "manual_start": bool(cfg.get("manual_start", False)),   # orders wait for the Start button
             "universe": cfg.get("universe", "nifty50"),
             "signal_mode": cfg.get("signal_mode", "bar_close"), "tolerance": float(cfg.get("macd_cross_tolerance", 0.0)),
             "tolerance_atr": float(cfg.get("macd_cross_tolerance_atr", 0.0)), "hold_seconds": float(cfg.get("live_hold_seconds", 0.0)),
@@ -118,6 +120,9 @@ def trading_config(settings: Settings) -> dict:
             "cost_model": str(cfg.get("cost_model", "intraday")).lower(),
             "square_off": None if cfg.get("carry_longs", False) else cfg.get("square_off"),
             "instance": {"name": settings.section("instance").get("name", ""),
+                         "key": "macd_baseline" if settings.paths.live_data.name == "data" else settings.paths.live_data.name.removeprefix("data_"),
+                         "feed_group": settings.section("instance").get("feed_group"),
+                         "indicator": chart_indicator(settings),
                          "follows": bool(settings.section("instance").get("follow")),
                          "links": settings.section("instance").get("links", [])}}
 
@@ -132,6 +137,10 @@ def trending_view(settings: Settings, mode: str) -> dict:
                      "stocks_now": watchlist.active_symbols(settings, mode)[0]})
         return view
     given, source = watchlist.resolve_symbols(settings, mode)
+    if watchlist.box_only(settings):
+        return {"auto": False, "whole_index": False, "box_only": True, "using": "your stock box" if given else "your stock box (empty - nothing is traded)",
+                "stock_list": given, "stocks_now": given, "date": None, "picked_at": None, "timeframe": trading_timeframe(settings), "picks": [],
+                "count": len(given), "universe": settings.section("trading").get("universe", "nifty50")}
     today = trending.load_today(settings, mode)
     whole = watchlist.trades_whole_index(settings) and not given
     if whole:
@@ -225,7 +234,45 @@ def chart_context(settings: Settings, mode: str, symbol: str) -> dict:
         listed = False
     return {"running": bool(pc.status(settings, mode).get("running")), "listed": listed,
             "system": settings.section("instance").get("name") or "main", "signal_mode": cfg.get("signal_mode", "bar_close"),
+            "indicator": chart_indicator(settings),
             "trade_start": cfg.get("trade_start"), "square_off": None if cfg.get("carry_longs", False) else cfg.get("square_off")}
+
+
+def chart_indicator(settings: Settings) -> str:
+    """Which indicator a system's chart draws under the price: "mfi" for the mflow system (its only strategy is the MFI bounce -
+    the MACD is not part of its rule, so it is not drawn), "macd" for every other system."""
+    cfg = settings.section("trading")
+    if cfg.get("signal_mode") != "mtf_confirmed" and list(cfg.get("strategy_ids") or []) == ["mfi_bounce"]:
+        return "mfi"
+    return "macd"
+
+
+def mfi_overlay(candles: pd.DataFrame, show_last: int, params: dict | None = None) -> dict:
+    """MFI(14) over the WHOLE series passed in, trimmed to the last `show_last` bars, and the bars on whose close the MFI-bounce
+    rule fires (backend.strategies.intraday.mfi_bounce.mfi_bounce_triggers - the very function the strategy trades on): BUY
+    when MFI has dived under 20 and bounced off its trough by more than its own bar-to-bar volatility, SELL when it has risen
+    over 80 and pulled back off its peak by more than that. The order goes out at the next bar's open."""
+    from backend.features import indicators as ind
+    from backend.strategies.intraday.mfi_bounce import MfiBounce, mfi_bounce_triggers, mfi_tolerance
+
+    if candles.empty:
+        return {"candles": candles, "mfi": [], "signals": [], "levels": {"oversold": 20.0, "overbought": 80.0}}
+    p = {**MfiBounce.default_params, **(params or {})}
+    f = {c: candles[c].astype(float) for c in ("high", "low", "close", "volume")}
+    mfi = ind.mfi(f["high"], f["low"], f["close"], f["volume"], 14)
+    values = mfi.to_numpy(dtype=float)
+    tol = mfi_tolerance(mfi, p["tol_window"])
+    start = max(0, len(candles) - show_last)
+    rows, signals = [], []
+    for i in range(start, len(candles)):
+        if values[i] == values[i]:
+            rows.append({"ts": candles["ts"].iloc[i], "mfi": round(float(values[i]), 2)})
+    for i, side, extreme in mfi_bounce_triggers(values, tol, p["oversold"], p["overbought"], include_last_bar=True):
+        if i >= start:
+            signals.append({"ts": candles["ts"].iloc[i], "side": side.value, "close": float(candles["close"].iloc[i]),
+                            "mfi": round(float(values[i]), 2), "extreme": round(extreme, 2)})
+    return {"candles": candles.iloc[start:].reset_index(drop=True), "mfi": rows, "signals": signals,
+            "levels": {"oversold": float(p["oversold"]), "overbought": float(p["overbought"])}}
 
 
 def macd_overlay(candles: pd.DataFrame, show_last: int, confirm_tolerance: tuple[float, float] | None = None,
@@ -320,18 +367,59 @@ def latest_backtest_trades(settings: Settings, strategy_id: str) -> list:
     return _trades_from_df(pd.read_parquet(p)) if p.exists() else []
 
 
+def _system_strategy_ids(cfg: dict) -> list[str]:
+    """The strategy_id(s) a system's trading config actually runs. "mtf_confirmed" systems (Sys3) have
+    no strategy pool at all - strategy_runner.py decides entries/exits itself from multi-timeframe MACD
+    agreement - so their identity is trading.mtf_strategy_id, not a registered Strategy subclass. A
+    trading.strategy_ids override (Sys5) selects a subset of the pool; with neither set, every strategy
+    in ALL_STRATEGIES runs (the baseline)."""
+    if cfg.get("signal_mode") == "mtf_confirmed":
+        return [cfg.get("mtf_strategy_id", "mtf")]
+    ids = list(cfg.get("strategy_ids") or [])
+    return ids or [cls.strategy_id for cls in ALL_STRATEGIES]
+
+
+def _peer_connect(settings: Settings) -> sqlite3.Connection:
+    conn = sqlite3.connect(settings.paths.db_file)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def strategy_rows(settings: Settings, conn: sqlite3.Connection) -> list[dict]:
+    """One row per strategy actually traded, across every system in the fleet (this one plus its
+    instance.history_peers) - the same shared strategy_vault, the same comparison table, identical from
+    any of the 6 dashboards. Each strategy's paper/live numbers are computed against the ONE system that
+    actually trades it (not this page's own, usually-unrelated, ledger)."""
+    from backend.data.chart_history import _systems
     bench = benchmark_returns(settings)
-    capital = load_capital(settings)
-    live_cap = capital["capital"] or capital["paper_capital"]
-    out = []
-    for cls in ALL_STRATEGIES:
-        sid = cls.strategy_id
-        bt = compute_metrics(latest_backtest_trades(settings, sid), capital["paper_capital"], bench)
-        paper = compute_metrics(db_trades(conn, "paper", sid), capital["paper_capital"], bench)
-        live = compute_metrics(db_trades(conn, "live", sid), live_cap, bench)
-        out.append({"id": sid, "horizon": cls.horizon.value, "status": get_status(conn, sid, "v1") or "RESEARCH",
-                   "backtest": bt.as_dict(), "paper": paper.as_dict(), "live": live.as_dict()})
+    out, seen = [], set()
+    for sys_settings in _systems(settings):
+        cfg = sys_settings.section("trading")
+        sys_name = sys_settings.section("instance").get("name") or "MACD Baseline"
+        capital = load_capital(sys_settings)
+        live_cap = capital["capital"] or capital["paper_capital"]
+        is_self = sys_settings is settings
+        sys_conn = conn if is_self else _peer_connect(sys_settings)
+        try:
+            for sid in _system_strategy_ids(cfg):
+                if sid in seen:
+                    continue
+                seen.add(sid)
+                cls = STRATEGY_BY_ID.get(sid)
+                horizon = cls.horizon.value if cls else "INTRADAY"
+                try:
+                    bt = compute_metrics(latest_backtest_trades(sys_settings, sid), capital["paper_capital"], bench)
+                    paper = compute_metrics(db_trades(sys_conn, "paper", sid), capital["paper_capital"], bench)
+                    live = compute_metrics(db_trades(sys_conn, "live", sid), live_cap, bench)
+                    status = get_status(sys_conn, sid, "v1") or "PAPER"
+                except sqlite3.OperationalError:   # this peer has never run yet - no trades table on disk
+                    bt = paper = live = compute_metrics([], capital["paper_capital"], bench)
+                    status = "PAPER"
+                out.append({"id": sid, "system": sys_name, "horizon": horizon, "status": status,
+                           "backtest": bt.as_dict(), "paper": paper.as_dict(), "live": live.as_dict()})
+        finally:
+            if not is_self:
+                sys_conn.close()
     return out
 
 

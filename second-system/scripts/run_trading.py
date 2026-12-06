@@ -27,6 +27,7 @@ Run it each trading day before 09:15 (e.g. Windows Task Scheduler at 09:00); it 
 import argparse
 import asyncio
 import json
+import random
 import signal as _signal
 from datetime import datetime, time, timedelta
 
@@ -34,11 +35,13 @@ from _bootstrap import init
 
 from backend.brokers.angel import AngelOneAdapter
 from backend.brokers.angel_feed import AngelTickFeed
+from backend.brokers.feed_hub import HubTickFeed, ensure_hub_running, feed_group, hub_port, spawn_hub
 from backend.brokers.paper import PaperBroker
 from backend.core import events
 from backend.core.clock import IST, RealClock
 from backend.core.events import EventBus
 from backend.core.models import Mode, SessionState, Tick
+from backend.core.timeframes import minutes
 from backend.core.secrets import get_angel_credentials
 from backend.data import angel_instruments as ai
 from backend.data.market_calendar import MarketCalendar
@@ -54,9 +57,9 @@ from backend.execution.order_manager import OrderManager
 from backend.execution.strategy_runner import SimpleRunner
 from backend.risk.risk_manager import RiskLimits, RiskManager
 from backend.storage.db import init_db
-from backend.strategies import ALL_STRATEGIES, INTRADAY_STRATEGIES
+from backend.strategies import ALL_STRATEGIES, STRATEGY_BY_ID
 from backend.strategies.registry import build_strategy
-from backend.core.models import Signal
+from backend.core.models import Horizon, Signal
 
 
 def parse_args():
@@ -87,15 +90,35 @@ async def run(settings, log, args) -> int:
     # promotion gate, no allocator/risk weighting - this sandbox system runs every strategy at full power)
     conn = init_db(settings.paths.db_file)
     tf = cfg.get("intraday_timeframe", "15m")
+    signal_mode = cfg.get("signal_mode", "bar_close")
+    # "mtf_confirmed" (MTF-D / MTF-E): no strategy pool at all - entry and/or exit are decided directly in
+    # SimpleRunner from faster-timeframe MACD agreement (see backend/execution/strategy_runner.py). Every
+    # timeframe that decision reads from (the fast ones plus `tf` itself) needs its own warm-up history and
+    # its own entry in `strategies_by_tf` (even if empty) so on_candle_closed's "is anyone listening to this
+    # timeframe" guard lets its closed bars through at all.
+    mtf_entry_tfs = list(cfg.get("mtf_entry_tfs") or []) or None
+    mtf_exit_tfs = list(cfg.get("mtf_exit_tfs") or [])
+    mtf_strategy_id = cfg.get("mtf_strategy_id", "mtf")
     strategies_by_tf: dict[str, list] = {}
     allowed: set[str] = set()
-    for cls in ALL_STRATEGIES:
-        strategies_by_tf.setdefault(tf if cls in INTRADAY_STRATEGIES else "1d", []).append(build_strategy(cls, "v1"))
-        allowed.add(cls.strategy_id)
-    if "1d" in strategies_by_tf:
-        print("  a daily-timeframe strategy is in the pool, but this runner only keeps warm-up history for "
-              f"{tf} - it would never fire. Remove it from backend/strategies/__init__.py.")
-        return 1
+    if signal_mode == "mtf_confirmed":
+        if not mtf_exit_tfs:
+            print("  trading.mtf_exit_tfs is required for signal_mode: mtf_confirmed")
+            return 1
+        warmup_tfs = sorted({tf, *mtf_exit_tfs, *(mtf_entry_tfs or [])}, key=minutes)
+        strategies_by_tf = {t: [] for t in warmup_tfs}
+        allowed = {mtf_strategy_id}
+    else:
+        strategy_ids = list(cfg.get("strategy_ids") or [])
+        classes = [STRATEGY_BY_ID[sid] for sid in strategy_ids] if strategy_ids else ALL_STRATEGIES
+        for cls in classes:
+            strategies_by_tf.setdefault(tf if cls.horizon == Horizon.INTRADAY else "1d", []).append(build_strategy(cls, "v1"))
+            allowed.add(cls.strategy_id)
+        if "1d" in strategies_by_tf:
+            print("  a daily-timeframe strategy is in the pool, but this runner only keeps warm-up history for "
+                  f"{tf} - it would never fire. Remove it from backend/strategies/__init__.py.")
+            return 1
+        warmup_tfs = [tf]
     print(f"  mode={mode.value}  strategies: {sorted(allowed)}")
 
     # ------------------------------------------------------------ capital & risk
@@ -130,15 +153,19 @@ async def run(settings, log, args) -> int:
     watch, watch_source = watchlist.active_symbols(settings, args.mode, args.symbols)
     index_symbols = trending.universe_symbols(settings) if auto else []
     held = sorted({d["symbol"] for d in journal.load_positions()})   # open positions still need prices + exits
-    if not watch and not held and not auto and not follower:
+    if not watch and not held and not auto and not follower and not watchlist.box_only(settings):
         print("  no stocks to check - nothing to do.")
         return 0
+    if watchlist.box_only(settings) and not watch:
+        print("  the stock box is EMPTY - nothing will be bought until stocks are typed into the box on the dashboard (open positions still get their exits)")
+    if pc.manual_start(settings, args.mode) and not pc.is_armed(settings, args.mode):
+        print("  STANDBY: connected, history loading, bars and signals are watched - NO order is placed until you press Start on the dashboard")
 
     # ------------------------------------------------------------ Angel One: login, instrument map
     creds = get_angel_credentials()
     bus = EventBus()
     angel = AngelOneAdapter(bus, creds.api_key, creds.client_code, creds.pin, creds.totp_secret)
-    session = angel.login()
+    session = angel.login_with_retry()   # the morning start logs in from several processes at once - Angel's login limiter says no to some
     master_cfg = settings.section("angelone")
     master = ai.load_instrument_master(settings.paths.universe / "angel_instrument_master.json",
                                        master_cfg["instrument_master_url"], master_cfg.get("instrument_master_refresh_hours", 24))
@@ -195,7 +222,7 @@ async def run(settings, log, args) -> int:
     min_pct, max_pct = float(cfg.get("min_position_pct", 0.05)), float(cfg.get("max_position_pct", 0.25))
     max_open = int(cfg.get("max_open_positions") or 0)        # 0 = no limit on open positions
     todays = trending.load_today(src, args.mode)
-    signal_mode, tolerance = cfg.get("signal_mode", "bar_close"), float(cfg.get("macd_cross_tolerance", 0.0))
+    tolerance = float(cfg.get("macd_cross_tolerance", 0.0))
     # Research data for the MACD tolerance study: every tick, bar, indicator value and decision for the listed stocks,
     # in <project>/macd_tolerance_data/<date>/ (see backend/data/macd_recorder.py). Turn off with trading.record_research_data.
     recorder = (MacdRecorder(settings.paths.root / cfg.get("research_dir", "macd_tolerance_data"), tf, now.date())
@@ -215,14 +242,34 @@ async def run(settings, log, args) -> int:
                           hold_seconds=float(cfg.get("live_hold_seconds", 0.0)),
                           trade_start=_hm(cfg["trade_start"]) if cfg.get("trade_start") else None,
                           stop_loss_pct=float(cfg.get("stop_loss_pct") or 0) or None,
-                          trend_scores={p["symbol"]: p["score"] for p in (todays or {}).get("picks", [])} if (auto or follower) else {})
+                          trend_scores={p["symbol"]: p["score"] for p in (todays or {}).get("picks", [])} if (auto or follower) else {},
+                          mtf_entry_tfs=mtf_entry_tfs if signal_mode == "mtf_confirmed" else None,
+                          mtf_exit_tfs=mtf_exit_tfs if signal_mode == "mtf_confirmed" else None,
+                          mtf_decision_tf=tf if signal_mode == "mtf_confirmed" else None,
+                          mtf_strategy_id=mtf_strategy_id,
+                          mtf_exit_rule=cfg.get("mtf_exit_rule", "any_not_bullish"),
+                          mtf_exit_instant=bool(cfg.get("mtf_exit_instant", False)),
+                          armed=lambda: pc.is_armed(settings, args.mode))        # manual start: no order until the user presses Start (trading.manual_start)
     mds = MarketDataService(bus, calendar, conn, settings.section("candles").get("timeframes", ["1m", "5m", "15m", "1h", "1d"]),
                             settings.paths.live_data / "live", source=f"angel-{mode.value.lower()}")
     session_mgr = SessionManager(calendar, RealClock(), bus, int(settings.section("market").get("eod_freeze_delay_minutes", 5)))
 
     token_to_symbol = {symbol_map[s]["token"]: s for s in symbols}
-    feed = AngelTickFeed(bus, loop, session["jwtToken"], creds.api_key, creds.client_code,
-                         angel._client.getfeedToken(), token_to_symbol)
+    # Angel allows only 3 websocket connections per client code, so the systems of one feed group (instance.feed_group) share
+    # ONE socket, held by that group's hub process on its own local port (backend/brokers/feed_hub.py). A system with no feed
+    # group opens its own socket.
+    group = feed_group(settings)
+
+    def make_feed():
+        if group:
+            return HubTickFeed(bus, loop, hub_port(settings, group), token_to_symbol, start_hub=lambda: spawn_hub(settings, group))
+        return AngelTickFeed(bus, loop, session["jwtToken"], creds.api_key, creds.client_code,
+                             angel._client.getfeedToken(), token_to_symbol)
+
+    if group:
+        up = await asyncio.to_thread(ensure_hub_running, settings, group)
+        print(f"  live ticks from the shared '{group}' feed on port {hub_port(settings, group)}" + ("" if up else " (hub not up yet - it is retried)"))
+    feed = make_feed()
 
     done = asyncio.Event()
 
@@ -250,35 +297,37 @@ async def run(settings, log, args) -> int:
     print(f"  live feed started for {len(symbols)} symbols; trading until the close (Ctrl+C to stop)")
     history_days = int(cfg.get("history_days", 60))
     history_lock = asyncio.Lock()   # one fetcher at a time keeps us inside Angel's request rate
-    hist_cache: dict = {}           # symbol -> its warm-up bars; the trending picker scores the whole index from these
+    hist_cache: dict = {}           # (symbol, tf) -> its warm-up bars; the trending picker scores the whole index from tf's
 
-    async def load_history(syms: list[str], first_call_delay: float = 0.0) -> None:
-        """Fetch each symbol's continuous warm-up series from Angel One and hand it to the runner. A symbol
-        trades only once its history is loaded - MACD computed over a gappy series gives crosses that don't match
-        the chart. Angel's rate limiter rejects some requests; those symbols are retried every 30-120 s until
-        they load (see history_store.load_all)."""
+    async def load_history(syms: list[str], tf_: str, first_call_delay: float = 0.0) -> None:
+        """Fetch each symbol's continuous warm-up series (for timeframe `tf_`) from Angel One and hand it to the
+        runner. A symbol trades only once its history is loaded - MACD computed over a gappy series gives crosses
+        that don't match the chart. Angel's rate limiter rejects some requests; those symbols are retried every
+        30-120 s until they load (see history_store.load_all). `mtf_confirmed` mode calls this once per timeframe
+        it needs (the fast ones plus `tf` itself) - they share `history_lock` so only one fetch is ever in flight
+        across all of them, same as a single-timeframe instance."""
         async def fetch_one(sym: str):
             now_ = datetime.now(IST)
             # Before the first bar of the day has closed, a cached series that already holds the whole of the last finished
             # session (pulled after that close - see chart_history.warm_once) is exactly what Angel would return now: use it
             # and start trading at once instead of spending ~4 s per stock. A start later in the session needs today's
             # bars as well, so that still fetches.
-            cached = history_store.load_history(settings, sym, tf)
-            if chart_history.usable_at_start(settings, cached, tf, now_):
+            cached = history_store.load_history(settings, sym, tf_)
+            if chart_history.usable_at_start(settings, cached, tf_, now_):
                 cached.attrs["from_cache"] = True
                 return cached
             return await asyncio.to_thread(history_store.refresh_symbol, settings, angel, sym, symbol_map[sym],
-                                           tf, history_days, now_)
+                                           tf_, history_days, now_)
         def loaded(sym: str, df) -> None:
-            hist_cache[sym] = df
-            runner.set_history(sym, tf, df)
+            hist_cache[(sym, tf_)] = df
+            runner.set_history(sym, tf_, df)
             if loop.is_running():   # a listed stock whose history arrived after its bar closed: take a fresh cross, record its bars
                 asyncio.ensure_future(runner.catch_up_entries([sym], datetime.now(IST))).add_done_callback(
                     lambda _f: runner.backfill_recording([sym]))
 
         await history_store.load_all(syms, fetch_one, loaded, done, history_lock, first_delay=first_call_delay)
 
-    history_tasks = [asyncio.create_task(load_history(list(symbols), first_call_delay=3))]
+    history_tasks = [asyncio.create_task(load_history(list(symbols), t, first_call_delay=3)) for t in warmup_tfs]
 
     async def track(new_symbols: list[str]) -> None:
         """Start ticks + warm-up history for stocks the process wasn't watching when it started."""
@@ -291,7 +340,8 @@ async def run(settings, log, args) -> int:
         for s in usable:
             angel.symbol_map[s] = symbol_map[s]
         feed.subscribe_more({symbol_map[s]["token"]: s for s in usable})
-        history_tasks.append(asyncio.create_task(load_history(usable)))
+        for t in warmup_tfs:
+            history_tasks.append(asyncio.create_task(load_history(usable, t)))
 
     async def refresh_active(why: str) -> None:
         """Point the runner at the stocks allowed to be bought now (hand-given list, or today's trending picks) and
@@ -328,7 +378,7 @@ async def run(settings, log, args) -> int:
         if now < pick_retry_at:
             return
         index = [s for s in trending.universe_symbols(settings) if s in symbol_map]
-        ready = {s: hist_cache[s] for s in index if s in hist_cache}
+        ready = {s: hist_cache[(s, tf)] for s in index if (s, tf) in hist_cache}
         go, use_quotes = trending.pick_plan(now, started_at, len(ready), len(index))
         if not go:
             return
@@ -381,7 +431,15 @@ async def run(settings, log, args) -> int:
         loop.add_signal_handler(_signal.SIGINT, done.set)
     except NotImplementedError:
         pass   # Windows: Ctrl+C raises KeyboardInterrupt instead, handled below
-    reconnect_cooldown = timedelta(seconds=30)
+    # Angel One allows only 3 concurrent WebSocket feed connections per client code - with several of this
+    # fleet's processes sharing one account, a reconnect can find no slot free. A fixed 30s retry just hammers
+    # the same wall every time, which also risks bumping a sibling process that *is* holding a slot. Back off
+    # (capped) and jitter so repeated failures space out and the fleet's processes don't all retry in lockstep.
+    RECONNECT_COOLDOWN_MIN = timedelta(seconds=30)
+    RECONNECT_COOLDOWN_MAX = timedelta(seconds=300)
+    armed_seen = pc.is_armed(settings, args.mode)
+    watch_now = lambda: watchlist.active_symbols(settings, args.mode, args.symbols)[0]
+    reconnect_cooldown = RECONNECT_COOLDOWN_MIN
     last_reconnect_attempt = None
     try:
         while not done.is_set():
@@ -391,6 +449,14 @@ async def run(settings, log, args) -> int:
                 await mds.on_clock(now)
                 await order_manager.on_time(now)   # time-driven square-off - runs even if the feed is dead
                 await apply_watchlist_change()
+                armed_now = pc.is_armed(settings, args.mode)
+                if armed_now != armed_seen:       # manual start: the user pressed Start (or Stop) on the dashboard
+                    armed_seen = armed_now
+                    print(f"  {'START pressed - TRADING ARMED: orders are placed from now on' if armed_now else 'STANDBY: trading disarmed, no order is placed'}")
+                    log.info("trading armed" if armed_now else "trading disarmed", extra={"data": {"armed": armed_now}})
+                    if armed_now and pc.manual_start(settings, args.mode):
+                        tg.notify(f"{settings.section('instance').get('label') or 'SYSTEM'}: START pressed - trading is ON from {now:%H:%M:%S} "
+                                  f"({', '.join(watch_now()) or 'no stocks in the box - nothing will be bought'})")
                 if watchlist.ranks_stocks(settings, args.mode, args.symbols) and trending.load_today(settings, args.mode) is None:
                     await pick_trending(now)
                 for cmd in pc.pop_commands(settings, args.mode):
@@ -409,11 +475,16 @@ async def run(settings, log, args) -> int:
                 risk.data_feed_ok = not stale
                 if stale and in_hours and (last_reconnect_attempt is None or now - last_reconnect_attempt > reconnect_cooldown):
                     last_reconnect_attempt = now
-                    log.warning("attempting feed reconnect", extra={"data": {"last_tick_at": str(feed.last_tick_at)}})
+                    log.warning("attempting feed reconnect", extra={"data": {"last_tick_at": str(feed.last_tick_at),
+                                                                              "cooldown_s": reconnect_cooldown.total_seconds()}})
                     try:
                         feed.stop()
-                        feed = AngelTickFeed(bus, loop, session["jwtToken"], creds.api_key, creds.client_code,
-                                             angel._client.getfeedToken(), token_to_symbol)
+                        # Give Angel's server a moment to actually free the old connection's slot (it isn't
+                        # always instant) before asking for a new one under the same client code - starting
+                        # right away risks the new request landing while the old one still counts against
+                        # the 3-connection cap, which would reject it right back.
+                        await asyncio.sleep(3)
+                        feed = make_feed()
                         feed.start()
                         exch_tokens: dict[str, list[str]] = {}
                         for s in token_to_symbol.values():
@@ -426,8 +497,11 @@ async def run(settings, log, args) -> int:
                                 await bus.publish(events.TICK, Tick(symbol=sym, ts=refreshed_at, ltp=ltp))
                         log.warning("reconnected - refreshed prices before resuming",
                                    extra={"data": {"symbols_refreshed": len(ltp_by_token)}})
+                        reconnect_cooldown = RECONNECT_COOLDOWN_MIN   # that attempt got a slot - reset the backoff
                     except Exception as exc:  # noqa: BLE001 - a failed reconnect attempt must not kill the session
                         log.error("feed reconnect failed - will retry", extra={"data": {"error": repr(exc)}})
+                        jitter = timedelta(seconds=random.uniform(0, 10))
+                        reconnect_cooldown = min(reconnect_cooldown * 2, RECONNECT_COOLDOWN_MAX) + jitter
             except Exception as exc:  # noqa: BLE001 - one bad tick/handler must not take the whole session down
                 log.exception("main loop iteration failed - continuing", extra={"data": {"error": repr(exc)}})
             try:

@@ -53,7 +53,17 @@ class AngelTickFeed:
         if self._ws_factory is not None:
             return self._ws_factory(*self._ws_args)
         from SmartApi.smartWebSocketV2 import SmartWebSocketV2
-        return SmartWebSocketV2(*self._ws_args, max_retry_attempt=5)
+        ws = SmartWebSocketV2(*self._ws_args, max_retry_attempt=5)
+        # smartapi-python's own _on_close(self, wsapp) predates the installed websocket-client's newer
+        # on_close(wsapp, close_status_code, close_msg) callback signature. websocket-client's dispatcher
+        # catches the resulting TypeError and only logs it ("error from callback ..."), so it isn't fatal -
+        # but the SDK's own close handling (and our on_close hook below) never actually runs on a real close.
+        # Patch just this instance (not the vendor class) to accept the extra arguments.
+        import types
+        def _on_close(self_, wsapp, *_args, **_kwargs):
+            self_.on_close(wsapp)
+        ws._on_close = types.MethodType(_on_close, ws)
+        return ws
 
     def start(self) -> None:
         ws = self._make_ws()

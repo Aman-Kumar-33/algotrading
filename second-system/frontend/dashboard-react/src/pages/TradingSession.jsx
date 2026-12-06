@@ -10,7 +10,7 @@ import TrendingBox from "../components/TrendingBox.jsx";
 
 const LIVE_PHRASE = "I_ACCEPT_REAL_MONEY_RISK";
 
-function StartPanel({ mode, onStarted, stockCount, manualStart }) {
+function StartPanel({ mode, onStarted, stockCount, manualStart, config }) {
   const [confirmText, setConfirmText] = useState("");
   const isLive = mode === "live";
 
@@ -45,8 +45,11 @@ function StartPanel({ mode, onStarted, stockCount, manualStart }) {
         <button className={isLive ? "danger" : ""} disabled={isLive && confirmText !== LIVE_PHRASE} onClick={start}>
           Start {isLive ? "LIVE" : "Paper"} Trading
         </button>
-        {manualStart && <span className="hint">this system never starts by itself - press the button to start paper trading</span>}
-        {!manualStart && stockCount === 0 && <span className="hint">stock box is empty - the system {status?.config?.whole_index ? "trades the whole index" : "will pick today's trending stocks itself"}</span>}
+        {config?.manual_start
+          ? <span className="hint">normally the system connects by itself at 09:10 and waits on standby for Start; it is not running now, so Start first launches it (Angel login + history load, a minute or more) and then trades</span>
+          : manualStart && <span className="hint">this system never starts by itself - press the button to start paper trading</span>}
+        {config?.box_only && stockCount === 0 && <span className="hint neg">stock box is empty - nothing will be bought</span>}
+        {!manualStart && !config?.box_only && stockCount === 0 && <span className="hint">stock box is empty - the system {config?.whole_index ? "trades the whole index" : "will pick today's trending stocks itself"}</span>}
       </div>
     </div>
   );
@@ -164,11 +167,11 @@ function SessionAnalysis({ mode, onSelectSymbol }) {
   );
 }
 
-function StoppedView({ mode, showAnalysis, onSelectSymbol, onStarted, stockCount, manualStart }) {
+function StoppedView({ mode, showAnalysis, onSelectSymbol, onStarted, stockCount, manualStart, config }) {
   return (
     <>
       {showAnalysis ? <SessionAnalysis mode={mode} onSelectSymbol={onSelectSymbol} />
-                    : <StartPanel mode={mode} onStarted={onStarted} stockCount={stockCount} manualStart={manualStart} />}
+                    : <StartPanel mode={mode} onStarted={onStarted} stockCount={stockCount} manualStart={manualStart} config={config} />}
       <OpenPositions mode={mode} onSelectSymbol={onSelectSymbol} />
     </>
   );
@@ -180,6 +183,7 @@ export default function TradingSession({ mode, marketStatus, onSelectSymbol }) {
   const [hasTradesToday, setHasTradesToday] = useState(false);
   const [forceStart, setForceStart] = useState(false);
   const [stockCount, setStockCount] = useState(null);   // null until the saved list has loaded
+  const [starting, setStarting] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -209,13 +213,26 @@ export default function TradingSession({ mode, marketStatus, onSelectSymbol }) {
   const follows = !!inst?.follows;
   const running = status[mode]?.running;
   const showAnalysis = !running && !forceStart && (!marketStatus.is_open || hasTradesToday);
+  const standby = !!running && !!status[mode]?.manual_start && !status[mode]?.armed;       // process is up, Start not pressed yet
+  async function startNow() {
+    setStarting(true);
+    try {
+      await api(`/api/${mode}/start`, {});
+      setStatus((s) => ({ ...s, [mode]: { ...s[mode], armed: true } }));
+      toast("trading started - orders are now allowed");
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      setStarting(false);
+    }
+  }
 
   return (
     <section>
       <h2>{inst?.name ? `${inst.name} - ` : ""}{mode === "live" ? "Live Trading" : "Paper Trading"}</h2>
       {status.config && (
         <p className="hint" style={{ margin: "0 0 12px" }}>
-          MACD {status.config.timeframe}
+          {status.config.instance?.indicator === "mfi" ? "MFI bounce" : "MACD"} {status.config.timeframe}
           {status.config.signal_mode === "live"
             ? ` from live ticks (signals do not wait for the candle to close; MACD must be more than max(${status.config.tolerance}, ${status.config.tolerance_atr} x the stock's ATR) beyond the signal line for ${status.config.hold_seconds}s)`
             : status.config.signal_mode === "candle_confirmed"
@@ -223,12 +240,23 @@ export default function TradingSession({ mode, marketStatus, onSelectSymbol }) {
               : ""} · {status.config.unlimited_capital ? `capital unlimited (trade size measured on Rs ${fmt(status.config.capital)})` : `capital Rs ${fmt(status.config.capital)}`} · system sizes each trade{" "}
           {Math.round(status.config.min_position_pct * 100)}-{Math.round(status.config.max_position_pct * 100)}% of that ·
           {status.config.max_open_positions ? `max ${status.config.max_open_positions} open positions (a new buy waits for a stock to exit)` : status.config.unlimited_capital ? "no limit on open positions" : "no limit on open positions (the free cash decides)"}
-          {status.config.carry_longs ? " · delivery: no square-off - a position is held (over nights too) until the MACD sell" : ""}
-          {status.config.cost_model === "delivery" ? " · delivery charges on every trade" : ""}
+          {status.config.carry_longs ? ` · delivery: no square-off - a position is held (over nights too) until the ${status.config.instance?.indicator === "mfi" ? "MFI" : "MACD"} sell` : ""}
+          {status.config.cost_model === "delivery" ? " · delivery charges on every trade" : " · same-day trades pay intraday charges, overnight ones delivery charges"}
           {status.config.whole_index ? ` · the whole ${String(status.config.universe).toUpperCase()} is monitored and traded` : ""}
         </p>
       )}
-      {!follows && <WatchlistBox mode={mode} wholeIndex={!!status.config?.whole_index} onChange={(list) => setStockCount(list.length)} />}
+      {standby && (
+        <div className="card" style={{ marginBottom: 16, borderLeft: "4px solid var(--warn, #d9a400)" }}>
+          <h3 style={{ marginTop: 0 }}>STANDBY - connected, not trading</h3>
+          <p className="hint" style={{ margin: "0 0 8px" }}>
+            The system is logged in to Angel One, its history is loaded and it is watching {stockCount ?? "your"} stocks, but it places <b>no order</b> until you press Start
+            {status.config?.trade_start ? ` (orders are allowed from ${status.config.trade_start})` : ""}.
+            {status.config?.box_only && stockCount === 0 ? " The stock box is empty, so nothing would be bought even after Start." : ""}
+          </p>
+          <button onClick={startNow} disabled={starting}>{starting ? "starting..." : "Start trading"}</button>
+        </div>
+      )}
+      {!follows && <WatchlistBox mode={mode} wholeIndex={!!status.config?.whole_index} boxOnly={!!status.config?.box_only} onChange={(list) => setStockCount(list.length)} />}
       <TrendingBox mode={mode} onSelectSymbol={onSelectSymbol} />
       {!running && (
         <button className="ghost" style={{ marginBottom: 12 }} onClick={() => setForceStart(true)}>
@@ -238,7 +266,7 @@ export default function TradingSession({ mode, marketStatus, onSelectSymbol }) {
       {running
         ? <LiveSession mode={mode} strategies={strategies} onSelectSymbol={onSelectSymbol}
                       onStopped={() => setStatus((s) => ({ ...s, [mode]: { ...s[mode], running: false } }))} />
-        : <StoppedView mode={mode} showAnalysis={showAnalysis} onSelectSymbol={onSelectSymbol} stockCount={stockCount ?? 1} manualStart={follows}
+        : <StoppedView mode={mode} showAnalysis={showAnalysis} onSelectSymbol={onSelectSymbol} stockCount={stockCount ?? 1} manualStart={follows || !!status.config?.manual_start} config={status.config}
                        onStarted={() => { setForceStart(false); setStatus((s) => ({ ...s, [mode]: { ...s[mode], running: true } })); }} />}
     </section>
   );

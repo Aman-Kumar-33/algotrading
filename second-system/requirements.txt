@@ -23,6 +23,7 @@ websocket-client>=1.7   # required by smartapi-python for its live feed (not use
 
 # Reporting (Phase 3)
 plotly>=5.20            # self-contained interactive HTML reports, no server
+openpyxl>=3.1            # scripts/export_trade_log_excel.py - the .xlsx trade log mirror of the Overview page
 
 # Testing
 pytest>=8

@@ -148,7 +148,7 @@ def _check(system, day, om, db):
     assert len(rows) == len(om.closed_trades) and all(r[2] and r[3] and r[4] is not None for r in rows)
 
 
-@pytest.mark.parametrize("name", ["main", "5m"])
+@pytest.mark.parametrize("name", ["main"])   # the "5m" system this once compared against was removed in the NIFTY50/6-system restructuring
 def test_a_whole_index_day_runs_clean(name, tmp_path):
     frames, day, full = _load_index()
     if day is None:
@@ -169,7 +169,7 @@ def test_a_whole_index_day_runs_clean(name, tmp_path):
           f"exits {sorted({t.exit_reason for t in om.closed_trades})}, cash skips {sum('free cash' in str(w) for *_x, w in log)}")
 
 
-@pytest.mark.parametrize("name", ["main", "5m"])
+@pytest.mark.parametrize("name", ["main"])   # the "5m" system this once compared against was removed in the NIFTY50/6-system restructuring
 def test_a_whole_index_day_with_force_exits_ends_clean(name, tmp_path):
     frames, day, full = _load_index()
     if day is None:
@@ -183,7 +183,7 @@ def test_a_whole_index_day_with_force_exits_ends_clean(name, tmp_path):
 
 
 # ---------------------------------------------------------------------- delivery: two days in a row, positions carried over the night
-@pytest.mark.parametrize("name", ["main", "5m"])
+@pytest.mark.parametrize("name", ["main"])   # the "5m" system this once compared against was removed in the NIFTY50/6-system restructuring
 def test_delivery_positions_are_carried_over_the_night_and_leave_only_on_a_macd_sell(name, tmp_path):
     from backend.core.models import Horizon, Side
     from backend.execution import cost_model as cm

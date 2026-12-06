@@ -53,8 +53,8 @@ def _hhmm(text):
 
 
 def _system(name):
-    cfg_path = ROOT / "config" / ("settings.yaml" if name == "main" else "settings_5m.yaml")
-    t = load_settings(cfg_path).section("trading")
+    assert name == "main"   # the "5m" system this once also ran was removed in the NIFTY50/6-system restructuring
+    t = load_settings(ROOT / "config" / "settings.yaml").section("trading")
     return {"name": name, "tf": t["intraday_timeframe"], "mode": t.get("signal_mode", "bar_close"),
             "tol": float(t.get("macd_cross_tolerance", 0.0)), "tol_atr": float(t.get("macd_cross_tolerance_atr", 0.0)),
             "stop": float(t.get("stop_loss_pct") or 0) or None, "trade_start": _hhmm(t["trade_start"]),
@@ -165,10 +165,10 @@ def _check_day(system, symbol, day, om, db):
     assert all(r[3] and r[4] and r[5] is not None for r in rows)
 
 
-@pytest.mark.parametrize("name", ["main", "5m"])
+@pytest.mark.parametrize("name", ["main"])   # the "5m" system this once compared against was removed in the NIFTY50/6-system restructuring
 def test_real_days_run_clean_through_the_whole_system(name, tmp_path):
     system = _system(name)
-    assert system["tf"] == ("15m" if name == "main" else "5m")
+    assert system["tf"] == "15m"
     total_trades, exits = 0, set()
     for symbol in SYMBOLS:
         df1, days = _sessions(symbol)
@@ -185,7 +185,7 @@ def test_real_days_run_clean_through_the_whole_system(name, tmp_path):
     assert exits <= {"SIGNAL", "STOP", "SQUARE_OFF"}
 
 
-@pytest.mark.parametrize("name", ["main", "5m"])
+@pytest.mark.parametrize("name", ["main"])   # the "5m" system this once compared against was removed in the NIFTY50/6-system restructuring
 def test_force_exit_closes_the_position_and_the_day_still_ends_clean(name, tmp_path):
     system = _system(name)
     done = 0

@@ -42,7 +42,7 @@ def main() -> int:
 
     # every stock's history of the trading timeframe, kept loaded in the background - and loaded again after each close, so the
     # next session starts from disk. The follower waits a little so the two systems do not hit Angel's rate limiter together.
-    chart_history.start_warmer(settings, first_delay=90.0 if inst.get("follow") else 20.0)
+    chart_history.start_warmer(settings, first_delay=float(inst.get("warmer_delay_seconds") or (90.0 if inst.get("follow") else 20.0)))
     server = make_server(settings, port=args.port)
     url = f"http://127.0.0.1:{args.port}/"
     print(f"  dashboard running at {url}  (Ctrl+C to stop)")

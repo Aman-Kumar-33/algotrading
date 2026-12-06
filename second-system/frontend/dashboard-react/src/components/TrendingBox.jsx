@@ -25,7 +25,7 @@ export default function TrendingBox({ mode, onSelectSymbol }) {
       <div className="card" style={{ marginBottom: 16 }}>
         <h3>Stocks traded: the whole {String(d.universe).toUpperCase()} ({nowList.length})</h3>
         <p className="hint" style={{ margin: 0 }}>
-          {follows ? "This system trades the same stocks as the main system: " : ""}every stock of the index is monitored for MACD signals and traded from the
+          {follows ? "This system trades the same stocks as the main system: " : ""}every stock of the index is monitored for signals and traded from the
           first candle close after the open - there is no top-10 list. After the close (15:30+) each system loads and saves the candles of all of them for the next session.
         </p>
         {nowList.length > 0 && (

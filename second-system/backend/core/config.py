@@ -19,7 +19,7 @@ if getattr(sys, "frozen", False):
     # backtest_data/ are real, user-editable directories next to the exe, not bundled into it - only the
     # frontend's static HTML/JS/CSS are bundled (backend/api/dashboard_server.py handles that separately).
     ROOT = Path(sys.executable).resolve().parent
-    # both_systems.exe may sit one folder above the project (D:\Business\algo trading\v17 anthropic\): then the project is the
+    # all3systems.exe may sit one folder above the project (D:\Business\algo trading\v17 anthropic\): then the project is the
     # `second-system` folder next to it. SECOND_SYSTEM_ROOT overrides both.
     if not (ROOT / "config" / "settings.yaml").exists():
         for _cand in (ROOT / "second-system", ROOT.parent / "second-system"):
