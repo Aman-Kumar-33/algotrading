@@ -25,7 +25,7 @@ from backend.storage.db import init_db
 
 SYSTEMS = [
     ("MACD Baseline", "settings.yaml"),
-    ("Sys3 (early 5m entry, exit 1/3/5/10m)", "settings_sys3_exit4tf.yaml"),
+    ("Sys3 (early 10m entry, exit 1/3/5/10m)", "settings_sys3_exit4tf.yaml"),
     ("Sys5 (MFI bounce)", "settings_sys5_mfi_bounce.yaml"),
 ]
 TRADE_COLUMNS = ["system", "table", "symbol", "strategy_id", "side", "entry_ts", "exit_ts", "qty", "entry_price",

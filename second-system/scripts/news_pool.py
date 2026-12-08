@@ -275,6 +275,7 @@ def main():
     ap.add_argument("--days", type=int, default=6, help="look-back window in days (plan allows 30)")
     ap.add_argument("--max-requests", type=int, default=70)
     ap.add_argument("--offline", action="store_true", help="use only cached responses")
+    ap.add_argument("--merge-cache", type=int, default=0, metavar="DAYS", help="also use cached articles published up to DAYS before the window start (no requests)")
     a = ap.parse_args()
     now = datetime.now(timezone.utc)
     if a.for_date:
@@ -308,6 +309,17 @@ def main():
         except Budget as e:
             stopped = f"{name}: {e}"
             break
+    if a.merge_cache:                                      # earlier runs' cached answers cost nothing: union them in (decay still discounts the old ones)
+        oldest = (t0 - timedelta(days=a.merge_cache)).isoformat().replace("+00:00", "Z")
+        n0 = len(arts)
+        for f in CACHE.glob("q_*.json"):
+            try:
+                for x in json.loads(f.read_text(encoding="utf-8")).get("articles", []):
+                    if x.get("url") and x.get("title") and x["title"] != "[Removed]" and x.get("publishedAt", "") >= oldest:
+                        arts.setdefault(x["url"], {**x, "buckets": set()})["buckets"].add("cache")
+            except (OSError, ValueError):
+                continue
+        print(f"merged {len(arts) - n0} older articles from the cache (published since {oldest[:10]})")
     print(f"requests used today: {used_today()}  | windows fetched: {len(log)}  | unique articles: {len(arts)}" + (f"  | STOPPED: {stopped}" if stopped else ""))
     capped = [(n, f, t, tot, g) for n, f, t, tot, g in log if tot > g]
     if capped:

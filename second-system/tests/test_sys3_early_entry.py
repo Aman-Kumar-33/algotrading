@@ -169,6 +169,36 @@ def test_an_early_buy_is_not_sold_by_the_15m_forced_check_at_the_same_instant():
     assert not om.has_position("TEST", "sys3"), "the next bar's forced check sells it"
 
 
+def _read10(r, end_h, end_m, d, day=0):
+    """The 10m bar closing at end_h:end_m, closing d points above the base EMAs."""
+    end = _t(end_h, end_m, day)
+    c = Candle("TEST", "10m", end - timedelta(minutes=10), end, 1000.0 + d, 1000.0 + d, 1000.0 + d, 1000.0 + d, volume=1, closed=True)
+    asyncio.run(r._early_entry(c))
+
+
+def test_a_10m_bar_that_straddles_two_15m_bars_belongs_to_the_one_it_closes_in():
+    paper, om, r, log = _runner("forming15_at_10m")
+    _base(r, _t(9, 15))                                     # the closed 09:15 bar: the base of the forming 09:30 bar
+    _read10(r, 9, 35, 3.0)                                  # the 09:25-09:35 bar starts in the 09:15 bar but closes inside 09:30-09:45
+    assert om.has_position("TEST", "sys3")
+    assert "10m close" in [x[3] for x in log if x[0] == "BUY"][0]
+
+
+def test_10m_mode_reads_only_10m_bars_and_5m_mode_only_5m_bars():
+    from backend.execution import sizing
+    ctx = sizing.SizeContext(hist_jump=None, atr=1.0, trend_score=None)
+    feat = pd.DataFrame({"ts": [pd.Timestamp(_t(9, 15)), pd.Timestamp(_t(9, 30))], "macd": [0.4, 1.0], "macd_signal": [0.5, 0.5], "close": [1000.0, 1001.0],
+                         "atr_14": [1.0, 1.0]})
+    for mode, tf, expect in (("forming15_at_10m", "5m", False), ("forming15_at_10m", "10m", True),
+                             ("forming15_at_5m", "10m", False), ("forming15_at_5m", "5m", True)):
+        paper, om, r, log = _runner(mode)
+        _base(r, _t(9, 15))
+        end = _t(9, 35)
+        candle = Candle("TEST", tf, end - timedelta(minutes=int(tf[:-1])), end, 1003.0, 1003.0, 1003.0, 1003.0, volume=1, closed=True)
+        asyncio.run(r._mtf_candle(candle, tf, feat, {"macd": 1.0, "signal": 0.5}, ctx))
+        assert om.has_position("TEST", "sys3") is expect, (mode, tf)
+
+
 def test_bad_configuration_is_refused():
     with pytest.raises(ValueError):
         _runner(mode="nonsense")

@@ -48,6 +48,7 @@ def main() -> int:
     ap.add_argument("--symbols", default=DEFAULT)
     ap.add_argument("--end", default="2026-11-27")
     ap.add_argument("--floor", type=float, default=0.02)
+    ap.add_argument("--checkpoint", type=int, default=5, choices=(5, 10), help="read the forming 15m candle at every 5m or every 10m close")
     a = ap.parse_args()
     symbols = [s for s in a.symbols.split(",") if s]
     stocks, fasts = E.load_all(symbols)
@@ -67,7 +68,10 @@ def main() -> int:
     rows = []
     for sym, S in stocks.items():
         o = LC.tick_obs(S, "auto")                          # = E.entry_sets(S)[f"early k{k:.3f}"] without building the other 12 sets
-        m5 = o.sub(LC.minute_close_mask(o) & np.isin(LC.rel_minute(o), [4, 9, 14]))
+        if a.checkpoint == 10:
+            m5 = o.sub(LC.minute_close_mask(o) & (((((o.t + E.IST) // 60.0) % 1440 - 555) % 10) == 9))      # the minute that closes a 09:15-anchored 10m bar
+        else:
+            m5 = o.sub(LC.minute_close_mask(o) & np.isin(LC.rel_minute(o), [4, 9, 14]))
         fires = LC.make_fires(S, m5, a.k, E.FLOOR, None, 1)
         rows += E.run_machine(S, fasts[sym], fires, "D")
     exp = pd.DataFrame(rows, columns=["sym", "td", "tf", "entry", "te", "tx", "exit", "why", "b0"])
@@ -83,7 +87,7 @@ def main() -> int:
     runner = SimpleRunner(bus, {tf: [] for tf in TFS}, {}, om, capital=10_000_000, history_bars=3000, require_history=True, unlimited_cash=True,
                           signal_sink=lambda sig, status, why: sink.append((sig.symbol, sig.side.value, status, sig.reason)),
                           signal_mode="mtf_confirmed", mtf_entry_tfs=None, mtf_exit_tfs=["1m", "3m", "5m", "10m"], mtf_decision_tf="15m",
-                          mtf_strategy_id="sys3", mtf_exit_rule="all_bearish", mtf_exit_instant=True, mtf_entry_mode="forming15_at_5m",
+                          mtf_strategy_id="sys3", mtf_exit_rule="all_bearish", mtf_exit_instant=True, mtf_entry_mode=f"forming15_at_{a.checkpoint}m",
                           tolerance=a.floor, tolerance_atr=a.k, notify_signals=False)
     window = set(days)
     candles: list[Candle] = []

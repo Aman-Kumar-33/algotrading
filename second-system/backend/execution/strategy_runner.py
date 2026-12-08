@@ -63,6 +63,7 @@ bar's close as the forming candle's close (what a live 15m chart draws), and a B
 max(`tolerance`, `tolerance_atr` x ATR14 of that last closed 15m bar) ABOVE the signal line after being at/below it (re-armed by any reading with
 gap <= 0; a reading inside the tolerance band does not fire but a later reading may). A new day arms only if the last close was at/below the signal.
 No buy from a 15m bar that closes at/after 15:00. This is `early k` of scripts/research_sys3_early_k.py (backtest) - the exit is unchanged.
+"forming15_at_10m" (Sys3 from 2026-12-08) is the same rule read only at the 10m closes (09:25, 09:35, 09:45 ...) instead of every 5m close.
 
 `armed` (a callable, default always-armed) is the manual-start gate: while it returns False the system is connected, has its history and
 builds bars/signals, but places NO order (entries and exits are recorded as skipped); a closing-bar signal carried to the open waits (up to
@@ -105,8 +106,9 @@ MTF_EXIT_RULES = ("any_not_bullish", "all_bearish_or_native", "all_bearish")
 FORCED_EXIT_RULES = ("all_bearish_or_native", "all_bearish")     # rules with the forced (all exit timeframes bearish) exit
 STANDBY_CARRY_UNTIL = time(9, 20)   # a closing-bar signal carried to the open still waits for Start until this time, then is dropped
 INSTANT_EXIT_LAST = time(15, 15)   # an instant exit is judged on fast bars closing up to here; the closing 15:15 bar is left to the 15m path
-MTF_ENTRY_MODES = ("native", "forming15_at_5m")
-EARLY_ENTRY_TF = "5m"              # `forming15_at_5m`: the forming 15m candle is read each time a 5m bar closes (minute 5, 10 and 15 of the 15m bar)
+EARLY_ENTRY_TFS = {"forming15_at_5m": "5m",     # the forming 15m candle is read each time a 5m bar closes (minute 5, 10 and 15 of the 15m bar)
+                   "forming15_at_10m": "10m"}   # ... or each time a 10m bar closes (09:25, 09:35, 09:45 ...: every second 5m checkpoint)
+MTF_ENTRY_MODES = ("native", *EARLY_ENTRY_TFS)
 EARLY_ENTRY_CUTOFF = time(15, 0)   # ... and a reading inside a 15m bar that closes at/after this time never buys (same as the Baseline's 15:00 bar)
 BAR_COLUMNS = ["ts", "open", "high", "low", "close", "volume"]
 
@@ -397,10 +399,10 @@ class SimpleRunner:
         if self.mtf_exit_instant and tf in (self.mtf_exit_tfs or []):
             if await self._instant_exit(candle, tf, feat, ctx):
                 return
-        if self.mtf_entry_mode == "forming15_at_5m":
+        if self.mtf_entry_mode in EARLY_ENTRY_TFS:
             if tf == self.mtf_decision_tf:
                 self._store_base15(sym, feat)
-            elif tf == EARLY_ENTRY_TF:
+            elif tf == EARLY_ENTRY_TFS[self.mtf_entry_mode]:
                 await self._early_entry(candle)
         if tf != self.mtf_decision_tf:
             return
@@ -515,11 +517,12 @@ class SimpleRunner:
         return lookup()
 
     async def _early_entry(self, candle: Candle) -> None:
-        """One reading of the forming 15m candle, at the close of a 5m bar (`candle`). See the module docstring ("forming15_at_5m")."""
+        """One reading of the forming 15m candle, at the close of a checkpoint bar (`candle`: 5m or 10m by the mode). See the module docstring."""
         sym = candle.symbol
         if not self._is_watched(sym):
             return
-        bucket = _bucket_start(candle.start, self.mtf_decision_tf or "15m")
+        # the 15m bar being formed at the candle's close: a 10m bar can START in one 15m bar and END in the next (09:25-09:35), so use its last second
+        bucket = _bucket_start(candle.end - timedelta(seconds=1), self.mtf_decision_tf or "15m")
         base = self._early_base(sym, bucket)
         if base is None:
             return
@@ -549,7 +552,7 @@ class SimpleRunner:
             symbol=sym, side=Side.BUY, horizon=Horizon.INTRADAY, stop_loss=stop, strategy_id=self.mtf_strategy_id, strategy_version="v1",
             ts=pd.Timestamp(candle.start), timeframe=self.mtf_decision_tf or "15m", entry=price,
             reason=f"early entry: forming 15m MACD {macd:.4f} > signal {sig:.4f}, gap {gap:+.4f} > tolerance {tol:.4f} "
-                   f"(k x ATR14), read at the {candle.end:%H:%M} 5m close"), candle.end, price, ctx=ctx)
+                   f"(k x ATR14), read at the {candle.end:%H:%M} {candle.timeframe} close"), candle.end, price, ctx=ctx)
 
     async def _instant_exit(self, candle: Candle, tf: str, feat: pd.DataFrame, ctx: sizing.SizeContext) -> bool:
         """Sys3's FORCED exit without waiting for the 15m bar: called each time an exit timeframe closes a bar (its flag is already updated).

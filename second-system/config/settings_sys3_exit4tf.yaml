@@ -8,7 +8,7 @@
 extends: settings.yaml
 
 instance:
-  name: "Sys3 (early 5m entry, exit 1/3/5/10m)"
+  name: "Sys3 (early 10m entry, exit 1/3/5/10m)"
   label: "SYS3"                     # prefix of every Telegram message from this system
   port: 8769
   feed_group: mtf                 # its own Angel websocket (feed.hubs in settings.yaml)
@@ -39,7 +39,10 @@ trading:
   # Backtest (scripts/research_sys3_early_k.py, k 0.050-0.100, Oct-Nov / May-Sep / Apr-May, delivery as Sys3 trades): every k loses; k=0.080 has the best
   # pooled net/trade (-461) and best mean rank over the three windows; the whole curve is flat within ~Rs 12 (SE ~Rs 60-150), and k=0 (floor only) is
   # no worse in Oct-Nov (-353 vs -372), i.e. the tolerance does not demonstrably remove bad trades. To go back to the plain 15m cross: mtf_entry_mode: native.
-  mtf_entry_mode: forming15_at_5m
+  # 2026-12-08 (user: "make the entry of sys3 on 10m timeframe instead of 5m, keep the rest same"): forming15_at_10m = the same rule read only at the 10m
+  # closes (09:25, 09:35, 09:45 ...), k and the exit unchanged. Backtest (scripts/research_sys3_early_10m.py, same windows): 10m k0.080 net/trade -361 / -526
+  # / -328 vs 5m k0.080 -372 / -528 / -297 (SE ~Rs 60-160): no measurable difference, ~5% fewer trades. Back to the 5m reads: mtf_entry_mode: forming15_at_5m.
+  mtf_entry_mode: forming15_at_10m
   macd_cross_tolerance: 0.02
   macd_cross_tolerance_atr: 0.080
   mtf_exit_tfs: [1m, 3m, 5m, 10m]

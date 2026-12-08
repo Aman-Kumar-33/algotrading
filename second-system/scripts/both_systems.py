@@ -38,7 +38,7 @@ from backend.core.config import ROOT as HERE   # the project folder: next to the
 EXE_NAME = "all3systems.exe"     # the packaged program (build_one/all3systems.spec); only the dashboards carry this image name
 SYSTEMS = {
     "macd_baseline": {"name": "MACD Baseline (15m)", "port": 8766},
-    "sys3_exit4tf": {"name": "Sys3: early 5m entry, exit 1/3/5/10m", "port": 8769},
+    "sys3_exit4tf": {"name": "Sys3: early 10m entry, exit 1/3/5/10m", "port": 8769},
     "sys5_mfi_bounce": {"name": "Sys5: MFI bounce", "port": 8771},
 }
 # key -> the ALGO_SETTINGS_FILE this system's dashboard/trading process runs under; "macd_baseline" is the
