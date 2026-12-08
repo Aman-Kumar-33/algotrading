@@ -9,7 +9,7 @@ __pycache__/
 *.key
 
 # Runtime data (the historical data lake lives outside the repo in ../backtest_data)
-data/
+/data/
 logs/
 *.db
 *.db-wal
