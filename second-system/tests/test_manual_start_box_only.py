@@ -61,7 +61,7 @@ def test_the_three_systems_are_configured_as_requested():
     assert watchlist.box_only(base) and watchlist.box_only(sys3) and not watchlist.box_only(sys5)
     assert not base.section("instance").get("follow") and not sys3.section("instance").get("follow")     # each has its OWN box
     t3 = sys3.section("trading")
-    assert t3["signal_mode"] == "mtf_confirmed" and t3["mtf_exit_rule"] == "all_bearish" and t3["mtf_exit_instant"] is True
+    assert t3["signal_mode"] == "mtf_confirmed" and t3["mtf_exit_rule"] == "all_bearish_or_native" and t3["mtf_exit_instant"] is True
     assert t3["mtf_exit_tfs"] == EXIT_TFS and not t3.get("mtf_entry_tfs")                                 # entry = the native 15m cross
 
 

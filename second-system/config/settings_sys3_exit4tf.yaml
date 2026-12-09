@@ -44,7 +44,8 @@ trading:
   # / -328 vs 5m k0.080 -372 / -528 / -297 (SE ~Rs 60-160): no measurable difference, ~5% fewer trades. Back to the 5m reads: mtf_entry_mode: forming15_at_5m.
   mtf_entry_mode: forming15_at_10m
   macd_cross_tolerance: 0.02
-  macd_cross_tolerance_atr: 0.080
+  # 2026-12-09 (user: "lower the tolerance for entry"): k 0.080 -> 0.040 (half; floor 0.02 unchanged), so a cross is taken earlier. Backtests: k0 (floor only) -353 vs k0.080 -372 per trade in Oct-Nov: no measurable difference.
+  macd_cross_tolerance_atr: 0.040
   mtf_exit_tfs: [1m, 3m, 5m, 10m]
   # all_bearish_or_native = the design as specified: while a long is held, on every closed 15m bar SELL as soon as MACD < signal on ALL of
   # 1m, 3m, 5m and 10m (forced exit, before the 15m MACD has turned) OR the 15m MACD itself is below its signal line - whichever comes first.
@@ -52,7 +53,8 @@ trading:
   # after delivery costs - see memory/sys3-predicted-exit-backtest.md)
   # 2026-11-29 (user): "all_bearish" = the forced exit ONLY. The native 15m MACD sell no longer sells; a long is sold when 1m, 3m, 5m and 10m are
   # ALL bearish (every fast bar close, see mtf_exit_instant). Entry = the native 15m MACD cross (unchanged).
-  mtf_exit_rule: all_bearish
+  # 2026-12-09 (user): back to all_bearish_or_native = sell on WHICHEVER comes first: 1m+3m+5m+10m all bearish (instant, below) OR the 15m MACD below its signal at a closed 15m bar.
+  mtf_exit_rule: all_bearish_or_native
   # mtf_exit_instant: the FORCED half of that exit no longer waits for the 15m bar to close. It is judged every time a 1m/3m/5m/10m bar closes, so
   # the stock is sold the minute the last of those four turns bearish (never on the bar that bought it, only bars closing 09:16-15:15, a timeframe
   # with no closed bar yet today never counts). The native 15m exit and the entry are unchanged. Switched on 2026-11-28 at the user's request.
