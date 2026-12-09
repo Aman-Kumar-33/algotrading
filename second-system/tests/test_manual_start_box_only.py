@@ -84,12 +84,14 @@ def test_only_the_stocks_in_the_box_are_traded_and_trading_symbols_is_ignored(tm
     assert watchlist.active_symbols(s2, "paper")[0] == []                 # the settings list does not feed a box-only system
 
 
-def test_the_two_boxes_are_separate_and_sys5_still_trades_the_whole_universe(tmp_path):
+def test_the_two_boxes_are_separate_and_sys5_still_trades_the_whole_universe(tmp_path, monkeypatch):
     (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
     a, b = _settings(tmp_path / "a", "a"), _settings(tmp_path / "b", "b")
     watchlist.save(a, "paper", ["TCS"])
     assert watchlist.active_symbols(a, "paper")[0] == ["TCS"] and watchlist.active_symbols(b, "paper")[0] == []
     sys5 = load_settings(ROOT / "config" / "settings_sys5_mfi_bounce.yaml")
+    real_load = watchlist.load                                            # the live fleet may have a saved pool in Sys5's box: test the config, not that file
+    monkeypatch.setattr(watchlist, "load", lambda s, mode: None if s.paths.live_data == sys5.paths.live_data else real_load(s, mode))
     assert len(watchlist.active_symbols(sys5, "paper")[0]) >= 50
 
 

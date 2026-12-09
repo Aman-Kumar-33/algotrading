@@ -43,3 +43,10 @@ all3systems_prev_*/
 /logs/
 # generated research outputs (docx/xlsx/pkl/figures, hundreds of MB) - regenerate with the scripts in second-system/scripts
 second-system/reports/
+
+# process/pid files, build and run logs (change on every run, never source)
+*.pid
+*.log
+# local run state of the second-system fleet
+second-system/both_systems.lock
+second-system/next_day_prep.done
