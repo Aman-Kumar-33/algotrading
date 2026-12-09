@@ -78,7 +78,7 @@ export default function Overview({ overview: data, onSelectSymbol, paperOnly = f
       <p className="section-label">Strategy status (paper ensemble weight)</p>
       <StrategyStatusStrip rows={strategyRows} weights={weights} />
 
-      <p className="section-label">Completed trades today (bought and sold) - profit / loss % = net P&L of the money invested</p>
+      <p className="section-label">Completed trades today (bought and sold) - P&L before costs = the price move only; net = after all charges; profit / loss % = net P&L of the money invested</p>
       <TradesTable trades={todaysTrades} onSelect={onSelectSymbol} />
 
       <p className="section-label">Open positions ({positions.length}) - click a row for the chart</p>

@@ -3,7 +3,7 @@ import { api, fmt, forceExit as queueForceExit } from "../api.js";
 import StockChart from "./StockChart.jsx";
 import StockQuoteStrip from "./StockQuoteStrip.jsx";
 
-const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "1d"];
+const TIMEFRAMES = ["1m", "5m", "10m", "15m", "30m", "1h", "1d"];
 
 export default function StockDetailModal({ symbol, mode = "paper", systemName, onClose }) {
   const [timeframe, setTimeframe] = useState("15m");
@@ -66,7 +66,7 @@ export default function StockDetailModal({ symbol, mode = "paper", systemName, o
 
   const recentSignals = (data?.signals || []).slice(-12).reverse();
   // a candle is labelled with its START; the system acts when it CLOSES (start + timeframe) - that is the time of the order
-  const tfMin = { "1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60 }[timeframe];
+  const tfMin = { "1m": 1, "5m": 5, "10m": 10, "15m": 15, "30m": 30, "1h": 60 }[timeframe];
   const orderAt = (ts) => {
     if (!tfMin || !ts) return "-";
     const m = parseInt(ts.slice(11, 13), 10) * 60 + parseInt(ts.slice(14, 16), 10) + tfMin;
@@ -103,6 +103,7 @@ export default function StockDetailModal({ symbol, mode = "paper", systemName, o
                 : "Arrows mark every MACD cross on a closed candle. "}
             {!data.context.running && <b>The {data.context.system} system is not running, so nothing is bought or sold - press Start Paper Trading on its page. </b>}
             {data.context.running && !data.context.listed && <b>{symbol} is not on today's stock list, so it is never bought. </b>}
+            {data.context.rules && <><b>IN / OUT</b> are this system's real buys and sells, drawn on every timeframe: {data.context.rules} </>}
             {data.context.trade_start && data.context.square_off ? `Buys only between ${data.context.trade_start} and ${data.context.square_off}; everything is sold at ${data.context.square_off}, so cross-down arrows after it are not drawn - the OUT marker is the exit.` : data.context.trade_start ? `Orders from ${data.context.trade_start}; nothing is squared off - a position is held (also over nights) until the sell signal.` : ""}
           </p>
         )}
@@ -110,7 +111,7 @@ export default function StockDetailModal({ symbol, mode = "paper", systemName, o
         {data && data.candles.length === 0 && <p className="hint">no candles for {symbol} on {timeframe} yet.</p>}
         {data && data.candles.length > 0 && (
           <StockChart candles={data.candles} indicator={data.indicator || "macd"} macd={data.macd} mfi={data.mfi} levels={data.levels}
-                      signals={data.signals} trades={data.trades} timeframe={timeframe} />
+                      signals={data.signals} trades={data.trades} positions={data.open_positions || []} timeframe={timeframe} />
         )}
         {last && (isMfi
           ? <p className="hint">latest bar {last.ts.slice(0, 16)} - MFI(14) {last.mfi} ({last.mfi < 20 ? "oversold" : last.mfi > 80 ? "overbought" : "between 20 and 80"})</p>
@@ -144,17 +145,24 @@ export default function StockDetailModal({ symbol, mode = "paper", systemName, o
             )}
           </>
         )}
-        {data && data.trades && data.trades.length > 0 && (
+        {data && ((data.trades && data.trades.length > 0) || (data.open_positions && data.open_positions.length > 0)) && (
           <>
-            <p className="section-label">Trades taken in {symbol}</p>
+            <p className="section-label">Trades taken in {symbol} (before costs = the price move only; net = after all charges)</p>
             <table>
-              <thead><tr><th>Strategy</th><th>Side</th><th>Qty</th><th>Entry</th><th>Exit</th><th>Reason</th><th>Net P&L</th><th title="net P&L / initial risk">R</th></tr></thead>
+              <thead><tr><th>Strategy</th><th>Side</th><th>Qty</th><th>Entry</th><th>Exit</th><th>Reason</th><th>P&L before costs</th><th>Net P&L</th><th title="net P&L / initial risk">R</th></tr></thead>
               <tbody>
+                {(data.open_positions || []).map((p, i) => (
+                  <tr key={`open-${i}`}><td>{p.strategy_id}</td><td>{p.side}</td><td>{p.qty}</td>
+                    <td>{(p.opened_at || "").slice(0, 16).replace("T", " ")} @ {p.entry_price}</td>
+                    <td colSpan="5" className="hint">still open{p.carried ? " (carried over)" : ""}</td></tr>
+                ))}
                 {data.trades.map((t, i) => (
                   <tr key={i}><td>{t.strategy_id}</td><td>{t.side}</td><td>{t.qty}</td>
                     <td>{(t.entry_ts || "").slice(0, 16).replace("T", " ")} @ {t.entry_price}</td>
                     <td>{(t.exit_ts || "").slice(0, 16).replace("T", " ")} @ {t.exit_price}</td>
-                    <td>{t.exit_reason}</td><td className={t.pnl_net >= 0 ? "pos" : "neg"}>{t.pnl_net?.toFixed(0)}</td>
+                    <td>{t.exit_reason}</td>
+                    <td className={t.pnl_gross >= 0 ? "pos" : "neg"}>{t.pnl_gross?.toFixed(0)}</td>
+                    <td className={t.pnl_net >= 0 ? "pos" : "neg"}>{t.pnl_net?.toFixed(0)}</td>
                     <td className={t.r_multiple >= 0 ? "pos" : "neg"}>{t.r_multiple != null ? `${t.r_multiple.toFixed(2)}R` : "-"}</td></tr>
                 ))}
               </tbody>

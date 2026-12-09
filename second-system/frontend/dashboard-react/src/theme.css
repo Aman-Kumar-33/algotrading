@@ -235,7 +235,7 @@ tr.clickable-row:hover { background: var(--panel-2); }
 
 .chart-tooltip {
   position: absolute; background: var(--panel-2); border: 1px solid var(--accent); color: var(--text);
-  font-size: 12px; padding: 6px 10px; border-radius: 4px; pointer-events: none; white-space: nowrap; z-index: 5;
+  font-size: 12px; padding: 6px 10px; border-radius: 4px; pointer-events: none; white-space: pre; z-index: 5;
 }
 
 /* --- Strategy Vault / Stocks pages --- */

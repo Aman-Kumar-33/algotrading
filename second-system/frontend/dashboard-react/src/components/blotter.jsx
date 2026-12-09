@@ -38,6 +38,7 @@ export function TradesTable({ trades, onSelect }) {
     <table>
       <thead><tr><th>Symbol</th><th>Strategy</th><th>Side</th><th>Bought (date, time)</th><th>Sold (date, time)</th>
         <th>Qty</th><th>Buy price</th><th>Sell price</th><th>Invested</th><th>Got back</th><th>Reason</th>
+        <th title="the price move only: (sell price - buy price) x qty, before any charge">P&L before costs</th>
         <th title="STT + brokerage + exchange/SEBI fees + GST + stamp duty + DP charge">Txn cost</th><th>Net P&L</th>
         <th title="net P&L / invested">Profit / loss %</th></tr></thead>
       <tbody>
@@ -51,12 +52,23 @@ export function TradesTable({ trades, onSelect }) {
               <td>{fmt(t.qty)}</td><td>{fmt(t.entry_price, 2)}</td><td>{fmt(t.exit_price, 2)}</td>
               <td>{fmt(invested)}</td><td>{fmt(t.proceeds ?? (t.exit_price || 0) * (t.qty || 0))}</td>
               <td>{t.exit_reason}</td>
+              <td className={cls(t.pnl_gross)}>{fmt(t.pnl_gross)}</td>
               <td className="neg">{fmt(t.costs)}</td>
               <td className={cls(t.pnl_net)}>{fmt(t.pnl_net)}</td>
               <td className={cls(ret)}><b>{pctText(ret)}</b></td></tr>
           );
         })}
-        {trades.length === 0 && <tr><td colSpan="14" className="hint">no completed trades yet today</td></tr>}
+        {trades.length === 0 && <tr><td colSpan="15" className="hint">no completed trades yet today</td></tr>}
+        {trades.length > 0 && (
+          <tr style={{ fontWeight: 600 }}>
+            <td colSpan="8">Total ({trades.length} trades)</td>
+            <td>{fmt(trades.reduce((a, t) => a + (t.invested ?? (t.entry_price || 0) * (t.qty || 0)), 0))}</td>
+            <td></td><td></td>
+            <td className={cls(trades.reduce((a, t) => a + (t.pnl_gross || 0), 0))}>{fmt(trades.reduce((a, t) => a + (t.pnl_gross || 0), 0))}</td>
+            <td className="neg">{fmt(trades.reduce((a, t) => a + (t.costs || 0), 0))}</td>
+            <td className={cls(trades.reduce((a, t) => a + (t.pnl_net || 0), 0))}>{fmt(trades.reduce((a, t) => a + (t.pnl_net || 0), 0))}</td>
+            <td></td></tr>
+        )}
       </tbody>
     </table>
   );

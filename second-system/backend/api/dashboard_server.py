@@ -18,7 +18,7 @@ Routes:
   GET  /api/backtests                        -> list of available backtest runs (picker metadata)
   GET  /api/backtests/<kind>/<id>            -> full run detail: summary, metrics, equity curve, folds
   GET  /api/strategy_equity?id=&mode=paper|live -> that strategy's live/paper equity curve from the DB
-  GET  /api/candles?symbol=&timeframe=30m&limit=300&mode= -> OHLC candles + MACD lines + MACD cross signals + trade markers
+  GET  /api/candles?symbol=&timeframe=30m&limit=300&mode= -> OHLC candles + MACD lines + MACD cross signals + trade markers (closed trades + open positions)
   GET  /api/events?mode=paper|live&since=    -> parsed log lines newer than `since` (drives animation)
   GET  /api/vault?mode=paper|live            -> the Strategy Vault table: one row per system/strategy (whole fleet)
   GET  /api/vault/strategy?key=&mode=        -> everything about one system's strategy (stats, curves, distributions, trades)
@@ -191,6 +191,7 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
                         extra = {"macd": shown["macd"], "mfi": [], "levels": None}
                     return _send_json(self, {"candles": shown["candles"].to_dict("records"), "indicator": indicator, **extra,
                                              "signals": shown["signals"], "trades": trades,
+                                             "open_positions": dd.chart_open_positions(settings, mode, symbol),
                                              "stale": bool(candles_df.attrs.get("stale", False)),
                                              "context": dd.chart_context(settings, mode, symbol)})
                 if path == "/api/strategy_equity":

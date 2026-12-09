@@ -13,12 +13,15 @@ function toChartTime(ts) {
   return Math.floor(new Date(ts.replace(" ", "T")).getTime() / 1000) + IST_OFFSET_SECONDS;
 }
 
-const VISIBLE_BARS = { "1m": 150, "5m": 150, "15m": 130, "30m": 130, "1h": 120, "1d": 120 };
+const VISIBLE_BARS = { "1m": 150, "5m": 150, "10m": 140, "15m": 130, "30m": 130, "1h": 120, "1d": 120 };
+
+// "2026-12-08T13:55:00+05:30" -> "13:55"
+const hhmm = (ts) => String(ts || "").slice(11, 16);
 
 // Price on top, the system's own indicator underneath: MACD(12,26,9) for the MACD systems, the Money Flow Index (with its 20/80
 // levels) for the mflow system - which has no MACD rule, so none is drawn. BUY/SELL arrows sit on the bar whose CLOSE completes
 // the rule - the same bars the strategy fires on. IN/OUT dots are the trades the system actually took.
-export default function StockChart({ candles, indicator = "macd", macd = [], mfi = [], levels = null, signals = [], trades = [], timeframe = "15m", height = 560 }) {
+export default function StockChart({ candles, indicator = "macd", macd = [], mfi = [], levels = null, signals = [], trades = [], positions = [], timeframe = "15m", height = 560 }) {
   const containerRef = useRef(null);
   const tooltipRef = useRef(null);
   const chartRef = useRef(null);
@@ -87,7 +90,9 @@ export default function StockChart({ candles, indicator = "macd", macd = [], mfi
       return best;
     };
 
-    const details = {};   // "<kind>-<time>" -> popup text
+    const details = {};   // "<kind>-<time>" -> popup text (several fills on one candle are listed one below the other)
+    const note = (key, text) => { details[key] = details[key] ? `${details[key]}
+${text}` : text; };
     const markers = [];
     for (const s of signals) {
       const time = toChartTime(s.ts);
@@ -97,20 +102,34 @@ export default function StockChart({ candles, indicator = "macd", macd = [], mfi
       details[`sig-${time}`] = indicator === "mfi"
         ? `MFI ${buy ? `bounced off its ${fmt(s.extreme, 1)} trough` : `pulled back off its ${fmt(s.extreme, 1)} peak`} on the candle starting ${s.ts.slice(11, 16)} ` +
           `(MFI now ${s.mfi}, close ${fmt(s.close, 2)}) - the order goes out at the next candle's open`
-        : `MACD ${buy ? "bullish" : "bearish"} cross on the candle starting ${s.ts.slice(11, 16)} - the order goes out when it closes, ` +
-          `at ${fmt(s.close, 2)}; MACD ${s.macd} ${buy ? ">" : "<"} signal ${s.signal}`;
+        : `MACD ${buy ? "bullish" : "bearish"} cross on the ${timeframe} candle starting ${s.ts.slice(11, 16)} - a plain cross of this chart's own MACD ` +
+          `(close ${fmt(s.close, 2)}; MACD ${s.macd} ${buy ? ">" : "<"} signal ${s.signal}). The system's real fills are the IN / OUT markers.`;
     }
+    // IN / OUT are the system's real fills, drawn on the candle that contains the fill on EVERY timeframe (the same fill, whatever
+    // the chart's timeframe). A fill before the first drawn candle is not drawn (it would sit on the wrong candle); an open position has an
+    // IN and no OUT yet.
+    const first = bars[0].time;
     for (const t of trades) {
       if (t.entry_ts) {
         const time = barTimeFor(t.entry_ts);
-        markers.push({ time, position: "inBar", color: "#4f8cff", shape: "circle", text: "IN" });
-        details[`in-${time}`] = `${t.strategy_id} - ${t.side} filled at ${t.entry_ts.slice(11, 19)} @ ${fmt(t.entry_price, 2)} x ${t.qty} (the close of this candle)`;
+        if (toChartTime(t.entry_ts) > first) {
+          markers.push({ time, position: "inBar", color: "#4f8cff", shape: "circle", text: `IN ${hhmm(t.entry_ts)}` });
+          note(`in-${time}`, `${t.strategy_id} - ${t.side} filled at ${t.entry_ts.slice(11, 19)} @ ${fmt(t.entry_price, 2)} x ${t.qty}`);
+        }
       }
       if (t.exit_ts) {
         const time = barTimeFor(t.exit_ts);
-        markers.push({ time, position: "inBar", color: (t.pnl_net ?? 0) >= 0 ? green : red, shape: "square", text: "OUT" });
-        details[`out-${time}`] = `${t.strategy_id} - exit (${t.exit_reason}) at ${t.exit_ts.slice(11, 19)} @ ${fmt(t.exit_price, 2)} - net ${fmt(t.pnl_net, 0)}`;
+        if (toChartTime(t.exit_ts) > first) {
+          markers.push({ time, position: "inBar", color: (t.pnl_net ?? 0) >= 0 ? green : red, shape: "square", text: `OUT ${hhmm(t.exit_ts)}` });
+          note(`out-${time}`, `${t.strategy_id} - exit (${t.exit_reason}) at ${t.exit_ts.slice(11, 19)} @ ${fmt(t.exit_price, 2)} - before costs ${fmt(t.pnl_gross, 0)}, net ${fmt(t.pnl_net, 0)}`);
+        }
       }
+    }
+    for (const p of positions) {
+      if (!p.opened_at || toChartTime(p.opened_at) <= first) continue;
+      const time = barTimeFor(p.opened_at);
+      markers.push({ time, position: "inBar", color: "#4f8cff", shape: "circle", text: `IN ${hhmm(p.opened_at)} (open)` });
+      note(`in-${time}`, `${p.strategy_id} - ${p.side} filled at ${p.opened_at.slice(11, 19)} @ ${fmt(p.entry_price, 2)} x ${p.qty} - still open${p.carried ? " (carried over)" : ""}`);
     }
     markers.sort((a, b) => a.time - b.time);
     const markersApi = createSeriesMarkers(ref.price, markers);
@@ -137,7 +156,7 @@ export default function StockChart({ candles, indicator = "macd", macd = [], mfi
       ref.framed = frameKey;
     }
     return () => { ref.chart.unsubscribeClick(handleClick); markersApi.detach(); };
-  }, [candles, macd, mfi, indicator, signals, trades, timeframe]);
+  }, [candles, macd, mfi, indicator, signals, trades, positions, timeframe]);
 
   return (
     <div className="chart-area" style={{ position: "relative" }}>
@@ -155,7 +174,7 @@ export default function StockChart({ candles, indicator = "macd", macd = [], mfi
             <span className="legend-item"><span className="dot" style={{ background: "var(--red)" }} />SELL = MACD crosses below signal</span>
           </>
         )}
-        <span className="legend-item"><span className="dot" style={{ background: "#4f8cff" }} />IN / OUT = fills taken</span>
+        <span className="legend-item"><span className="dot" style={{ background: "#4f8cff" }} />IN = the system bought (time shown), OUT = it sold - the same fills on every timeframe</span>
         <span className="hint">times are IST; a candle is labelled with its start, and the system acts when the signal candle closes - click a marker for details - drag to pan, scroll to zoom</span>
       </div>
     </div>

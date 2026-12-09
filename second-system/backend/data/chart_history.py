@@ -32,10 +32,10 @@ from backend.data import history_store
 
 log = logging.getLogger(__name__)
 
-TF_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60}
+TF_MINUTES = {"1m": 1, "5m": 5, "10m": 10, "15m": 15, "30m": 30, "1h": 60}
 OPEN_MIN = 9 * 60 + 15
 CLOSING_STUB_MIN = 15 * 60 + 15         # the 15:15-15:30 bar: complete on its own whatever the timeframe
-FETCH_DAYS = {"1m": 20, "5m": 60, "15m": 60, "30m": 60, "1h": 120, "1d": 400}   # inside Angel's per-request limits
+FETCH_DAYS = {"1m": 20, "5m": 60, "10m": 60, "15m": 60, "30m": 60, "1h": 120, "1d": 400}   # inside Angel's per-request limits
 BAR_GRACE_SECONDS = 90                  # a bar that closed less than this long ago may not be on Angel's side yet
 INTERACTIVE_WAIT_SECONDS = 8            # a chart request waits this long for the Angel session before using the cache
 MIN_REFETCH_SECONDS = 60                # one (stock, timeframe) is fetched at most this often, whatever the chart polling

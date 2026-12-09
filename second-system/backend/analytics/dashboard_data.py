@@ -234,8 +234,25 @@ def chart_context(settings: Settings, mode: str, symbol: str) -> dict:
         listed = False
     return {"running": bool(pc.status(settings, mode).get("running")), "listed": listed,
             "system": settings.section("instance").get("name") or "main", "signal_mode": cfg.get("signal_mode", "bar_close"),
-            "indicator": chart_indicator(settings),
+            "indicator": chart_indicator(settings), "rules": chart_rules(settings),
             "trade_start": cfg.get("trade_start"), "square_off": None if cfg.get("carry_longs", False) else cfg.get("square_off")}
+
+
+def chart_rules(settings: Settings) -> str:
+    """The system's own entry/exit rule in words (the Strategy Vault text), so a chart can say what IN and OUT mean for THIS system:
+    the arrows are the plain MACD crosses of the timeframe being drawn, IN/OUT are the fills of the rule below."""
+    try:
+        from backend.analytics import vault
+        ids = list(settings.section("trading").get("strategy_ids") or [])
+        return vault.strategy_description(settings, ids[0] if ids else "macd_only")
+    except Exception:  # noqa: BLE001 - a chart must draw without its caption
+        return ""
+
+
+def chart_open_positions(settings: Settings, mode: str, symbol: str) -> list[dict]:
+    """The open position(s) of `symbol`, drawn as an IN marker (no OUT yet) on every timeframe's chart."""
+    keys = ("symbol", "side", "qty", "entry_price", "opened_at", "stop_loss", "strategy_id", "carried")
+    return [{k: p.get(k) for k in keys} for p in open_positions(settings, mode) if p.get("symbol") == symbol]
 
 
 def chart_indicator(settings: Settings) -> str:
