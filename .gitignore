@@ -50,3 +50,4 @@ second-system/reports/
 # local run state of the second-system fleet
 second-system/both_systems.lock
 second-system/next_day_prep.done
+second-system/backups_pool/*trading_process*

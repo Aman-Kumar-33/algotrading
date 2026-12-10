@@ -1,0 +1,69 @@
+{
+  "for": "2026-12-11",
+  "built": "2026-12-10T23:10:00+05:30",
+  "kind": "catalyst pool (hand-curated from scripts/collect_news_sources.py + scripts/screen_catalysts.py)",
+  "criteria": [
+    "the news is a fact filed with NSE (or reported by several outlets) and is good for the company's own earnings or share price - not a rumour, not a rating-agency opinion on a subsidiary",
+    "it is FRESH: filed after today's close, or in the last ~hour of the session, so the price has had no real chance to react (older news and anything that already moved the price is 'past')",
+    "it is IMMEDIATE and SIZED: a buyback price, an order or land win that is a large part of the company's size, a regulatory approval - not a multi-year capex plan or an MoU",
+    "today's price has not already run: no gain above ~3%, no volume spike of 3x or more, not locked at a circuit",
+    "tradable: price >= Rs 30, 20-day average turnover >= Rs 3 cr (paper orders are under Rs 2.5 lakh), no negative filing"
+  ],
+  "tiers": {"A": "fresh + large next to the company + not priced; the clearest cases", "B": "fresh + positive but smaller or less certain; the price may already have partly reacted"},
+  "honest_note": "Nothing here is a forecast. In a 10-week check, large order-win filings beat the market by about 1.1% next day, almost all of it in the opening gap (open-to-close was -0.35%), and the result was not statistically solid. Only 4 of about 750 covered stocks passed. Tomorrow's backdrop is weak (Nifty -0.94% today after a hawkish Fed).",
+  "picks": [
+    {
+      "symbol": "ORICONENT", "tier": "A",
+      "catalyst": "Board approved a buyback of up to 2,75,00,000 shares (17.51% of equity) at Rs 61 vs a Rs 52.93 close (+15.2%); up to Rs 167.75 cr = about 20% of its Rs 836 cr market cap; promoters will not tender",
+      "filed_ist": "2026-12-10 17:59", "source": "NSE: Outcome of Board Meeting",
+      "why_tomorrow": "Filed after the close, so nothing has traded on it; the buyback price gives a visible anchor 15% above the market",
+      "risks": "Needs shareholder approval; a tender offer takes only part of each holding, so the blended gain is far smaller than 15%; the same meeting proposed moving promoters to 'public' and changing the business objects; turnover is only about Rs 4.4 cr a day",
+      "close": 52.93, "today_pct": 1.95, "market_cap_cr": 836, "avg_turnover_cr": 4.4
+    },
+    {
+      "symbol": "SIGNATURE", "tier": "A",
+      "catalyst": "Declared the successful bidder for about 190 acres in West Delhi (DDA land pooling) at a bid of about Rs 1,284 cr; the company puts the gross development value at Rs 20,000-22,000 cr, against a Rs 12.6k cr market cap",
+      "filed_ist": "2026-12-10 14:13", "source": "NSE: Press Release",
+      "why_tomorrow": "Filed 77 minutes before the close; the stock rose only 0.4% and closed near its low in a market that fell 0.94%, so little of it looks priced; no media coverage had appeared in the collected sources yet",
+      "risks": "Development value is revenue potential over years, not profit; land-pooling execution and funding; the market may already have judged it",
+      "close": 895.25, "today_pct": 0.38, "market_cap_cr": 12595, "avg_turnover_cr": 48.0
+    },
+    {
+      "symbol": "DCBBANK", "tier": "B",
+      "catalyst": "Aditya Birla Sun Life Insurance will buy about 1.13 crore shares (about Rs 250 cr) at Rs 220.53 - 3.1% above the close - as an anchor in DCB's Rs 700 cr preferential issue",
+      "filed_ist": "2026-12-10 17:14", "source": "NSE: General Updates (Aditya Birla Capital, Reg 30)",
+      "why_tomorrow": "A strategic investor paying a premium, disclosed after the close; the stock fell 2.1% today and closed in the lower half of its range",
+      "risks": "The issue is about 10% dilution and needs shareholder approval (postal ballot under way); the stock gained 4.3% over five days",
+      "close": 213.94, "today_pct": -2.1, "market_cap_cr": 6700, "avg_turnover_cr": 38.5
+    },
+    {
+      "symbol": "GLAND", "tier": "B",
+      "catalyst": "US FDA Prior Approval Supplement for its Pashamylaram fill-finish bag line (Suite-VI) and approval of a supplemental ANDA for levetiracetam",
+      "filed_ist": "2026-12-10 18:25", "source": "NSE: Press Release",
+      "why_tomorrow": "Regulatory approval disclosed after the close; the stock fell 3.5% today and closed at the low of the day, so any relief would start from an oversold close",
+      "risks": "A modest approval, not a new product launch; it fell on a day with no bad company news in the sources, so the weakness may continue in a weak market",
+      "close": 3368.4, "today_pct": -3.48, "market_cap_cr": 55584, "avg_turnover_cr": 81.5
+    }
+  ],
+  "considered_and_rejected": [
+    {"symbol": "HILINFRA", "why": "Rs 108 cr toll-collection contract (18% of market cap) but only one year, the figure may be what it pays the authority rather than its revenue, and turnover is about Rs 2 cr a day"},
+    {"symbol": "NLCINDIA", "why": "1,000 MW solar + battery award filed after the close, but the same Rajasthan award to Coal India on Dec 9 was followed by a fade (+1% intraday, closed -0.85%), and NLC closed at its low"},
+    {"symbol": "HINDZINC", "why": "Vedanta's Rs 80,000 cr plan to double capacity is a promoter statement spread over 3-5 years"},
+    {"symbol": "MILKYMIST", "why": "Rs 925 cr capacity plan operational only by 2028"},
+    {"symbol": "CARBORUNIV", "why": "Infineon silicon-carbide partnership is a long-dated capex project"},
+    {"symbol": "MTARTECH", "why": "Telangana MoU for land and an investment over five years"},
+    {"symbol": "ROSSTECH", "why": "USD 6.7 m order is under 1% of its market cap"},
+    {"symbol": "BEL", "why": "Rs 755 cr of orders is 0.25% of market cap, filed at 15:14, and the stock already rose 1.85%"},
+    {"symbol": "HAL", "why": "Rs 650 cr order was filed on Dec 9 evening and priced in on Dec 10"},
+    {"symbol": "COALINDIA", "why": "Rs 8,000 cr solar order filed Dec 9 evening; the price faded on Dec 10"},
+    {"symbol": "HFCL", "why": "Demerger approval was priced in today (+2.5%, up to +4% intraday)"},
+    {"symbol": "ENRIN", "why": "Q4 profit +82% was reported before today's session; the market had the whole day to react"},
+    {"symbol": "DATAPATTNS", "why": "JM Financial upgrade came during the session and the price ignored it (-0.5%, closed near the low)"},
+    {"symbol": "TRIDENT", "why": "Already +10.5% on 21x volume: a blow-off, which fell next day in earlier tests"},
+    {"symbol": "HPL", "why": "Locked at a 20% upper circuit on 72x volume"},
+    {"symbol": "PARIN", "why": "4:1 bonus issue, but turnover is about Rs 0.3 cr a day"},
+    {"symbol": "PROSTARM", "why": "Battery-technology licence, but turnover about Rs 2.7 cr a day and volume 0.2x"},
+    {"symbol": "SAIL", "why": "Government offer for sale at a discount, retail bidding on Friday: supply, not demand"},
+    {"symbol": "AUBANK", "why": "Rs 6,000 cr QIP at a 3.25% discount: dilution"}
+  ]
+}

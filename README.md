@@ -22,7 +22,7 @@ No external server infrastructure - SQLite + Parquet + an in-process event bus, 
 - Dashboards run from the frozen `all3systems.exe` (build with `build_one/all3systems.spec`); the trading processes run from source via the supervisor (history warm-up 09:10, trading from 09:15).
 - Credentials: copy `second-system/.env.example` to `second-system/.env` (or keep a root `env.txt`, also gitignored). **Never commit them.**
 - Settings: `second-system/config/settings.yaml` (fleet) and `config/settings_sys3_exit4tf.yaml`, `config/settings_sys5_mfi_bounce.yaml` (per system).
-- Stock pool for the next session: `scripts/prepare_box_history.py` (warms history for a box), `scripts/news_pool.py` (news-based pool research). Generated reports go to `second-system/reports/` (gitignored).
+- Stock pool for the next session: `scripts/build_pool.py` (100-point score from NSE announcements, Marketaux news and price data; `--from-file config/pools/pool_<day>.json` applies a hand-curated catalyst pool), `scripts/collect_news_sources.py` (what every news / filing source says about every stock), `scripts/screen_catalysts.py` (filings sized against the company; see `docs/pool_engine.md`), `scripts/prepare_box_history.py` (warms history for a box), `scripts/news_pool.py` (NewsAPI research). Generated reports go to `second-system/reports/` (gitignored).
 - Tests: `cd second-system && pytest`.
 - Versions and what changed: see `CHANGELOG.md`.
 

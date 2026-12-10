@@ -11,7 +11,7 @@ from __future__ import annotations
 import io
 import logging
 import time
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import pandas as pd
@@ -84,6 +84,14 @@ class NSEClient:
         df = df.rename(columns={"company_name": "company", "isin_code": "isin"})
         df["symbol"] = df["symbol"].astype(str).str.strip()
         return df
+
+    def corporate_announcements(self, start: date, end: date, index: str = "equities") -> list[dict[str, Any]]:
+        """Corporate filings between two dates (the JSON behind https://www.nseindia.in/companies-listing/corporate-filings-announcements).
+        Rows carry symbol, desc (NSE's category), attchmntText, an_dt / sort_date, smIndustry, attchmntFile and, for some, voiceSummary."""
+        resp = self._get(f"{NSE}/api/corporate-announcements?index={index}&from_date={start:%d-%m-%Y}&to_date={end:%d-%m-%Y}", nse_api=True,
+                         referer=f"{NSE}/companies-listing/corporate-filings-announcements")
+        data = resp.json()
+        return data if isinstance(data, list) else []
 
     def fo_ban_list(self) -> tuple[str | None, list[str]]:
         """Securities in F&O ban for the next trade date. Returns (trade_date_text, symbols)."""
